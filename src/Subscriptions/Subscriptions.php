@@ -1,0 +1,293 @@
+<?php
+
+namespace Elcreator\aFinaSubscriptions\Subscriptions;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Finance\Data\ExecutionContext;
+use Elcreator\aFina\Finance\Data\OutcomeStatus;
+use Elcreator\aFina\Finance\Data\SubscriptionResult;
+use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
+use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
+use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
+use Elcreator\aFinaSubscriptions\Settings;
+use Elcreator\aFinaSubscriptions\State\Status;
+use Elcreator\aFinaSubscriptions\Support\Clock;
+use Elcreator\aFinaSubscriptions\Support\Time;
+use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
+use Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalConsent;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+/**
+ * Subscription commands: checkout, plan change, cancel and resume. Policy lives here (who may change what, now
+ * or at the period end); the provider is called only through aFina's RecurringPayments, with keys derived from
+ * the subscription and its revision, so a double click never charges twice. Commands never write the state: it
+ * changes when the provider's state arrives as SubscriptionChanged (StateApplier).
+ */
+final class Subscriptions
+{
+    /** How far a consent time may lie ahead of the server clock, and how old it may be. */
+    public const CONSENT_SKEW_SECONDS = 300;
+    public const CONSENT_MAX_AGE_MINUTES = 1440;
+
+    /**
+     * @param \Closure(): RecurringPayments $recurring
+     * @param \Closure(): ConnectionRepository $connections
+     */
+    public function __construct(
+        private PlanCatalog $plans,
+        private PriceRefs $prices,
+        private SubscriptionStore $store,
+        private Consents $consents,
+        private Settings $settings,
+        private Clock $clock,
+        private \Closure $recurring,
+        private \Closure $connections,
+    ) {
+    }
+
+    /**
+     * Opens a hosted checkout for a new subscription. Access starts only once the provider reports the first
+     * invoice paid, never on the customer's return.
+     *
+     * @param string $intentKey the form's key of this checkout intent (1 to 64 of A-Z a-z 0-9 . _ : -): a repeat returns the same page
+     * @throws SubscriptionRefused
+     */
+    public function checkout(int $userId, string $planCode, string $environment, WithdrawalConsent $consent, string $successUrl, string $cancelUrl,
+        string $intentKey): CommandResult
+    {
+        $this->enabled();
+
+        if ($userId <= 0) {
+            throw new SubscriptionRefused('invalid_user');
+        }
+
+        if (!in_array($environment, ['live', 'test'], true)) {
+            throw new SubscriptionRefused('invalid_environment');
+        }
+
+        if (!preg_match('/^[A-Za-z0-9._:-]{1,64}$/D', $intentKey)) {
+            throw new SubscriptionRefused('invalid_intent');
+        }
+
+        $plan = $this->plans->get($planCode) ?? throw new SubscriptionRefused('unknown_plan');
+        $connectionId = $this->settings->connectionFor($environment) ?? throw new SubscriptionRefused('no_connection');
+        $priceRef = $this->prices->priceOf($plan, $connectionId, $environment) ?? throw new SubscriptionRefused('unmapped_price');
+        $this->checkConsent($consent);
+        $user = (string) $userId;
+
+        $row = DB::transaction(function () use ($user, $environment, $intentKey, $plan, $connectionId, $consent) {
+            $existing = DB::table(SubscriptionStore::TABLE)->where('environment', $environment)->where('local_user_id', $user)
+                ->where('intent_key', $intentKey)->lockForUpdate()->first();
+
+            if ($existing !== null) {
+                if ($existing->plan_code !== $plan->code || $existing->connection_id !== $connectionId) {
+                    throw new SubscriptionRefused('intent_conflict');
+                }
+
+                return $existing;
+            }
+
+            foreach ($this->store->forUser($environment, $user, true) as $other) {
+                if (Status::grantsAccess((string) $other->status) || ($other->status === Status::INCOMPLETE && $other->subscription_ref !== null)) {
+                    throw new SubscriptionRefused('already_subscribed');
+                }
+            }
+
+            $now = Carbon::now();
+            $id = DB::table(SubscriptionStore::TABLE)->insertGetId([
+                'uuid' => (string) Str::uuid(),
+                'environment' => $environment,
+                'local_user_id' => $user,
+                'connection_id' => $connectionId,
+                'intent_key' => $intentKey,
+                'plan_code' => $plan->code,
+                'status' => Status::INCOMPLETE,
+                'revision' => 1,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            $row = $this->store->find($id);
+            $this->consents->record($row, $consent, $this->settings->withdrawalDays);
+
+            return $row;
+        }, 3);
+
+        $answer = ($this->recurring)()->checkout($this->context($row, 'evo-web-user:' . $user), (string) $row->uuid, $priceRef, $successUrl, $cancelUrl,
+            'afsub.checkout:' . $row->uuid, null, 1, ['plan' => $plan->code]);
+
+        return match ($answer->status) {
+            OutcomeStatus::REJECTED => throw new SubscriptionRefused('provider_rejected', $answer->errorCode),
+            OutcomeStatus::PENDING, OutcomeStatus::CONFIRMED => new CommandResult(CommandResult::CHECKOUT, 'pending', (string) $row->uuid, $answer->redirectUrl),
+            default => new CommandResult(CommandResult::CHECKOUT, 'unknown', (string) $row->uuid),
+        };
+    }
+
+    /**
+     * Moves the subscription to another plan: a higher level, or a longer interval of the same level, now with a
+     * prorated invoice by the provider; a lower one at the period end, scheduled at the provider. Choosing the
+     * current plan while a change is scheduled drops that change.
+     *
+     * @throws SubscriptionRefused
+     */
+    public function changePlan(string $subscriptionId, string $planCode, string $actorId): CommandResult
+    {
+        $this->enabled();
+        $row = $this->linked($subscriptionId);
+
+        if ($row->status !== Status::ACTIVE) {
+            throw new SubscriptionRefused(match ((string) $row->status) {
+                Status::CANCELED => 'resume_first',
+                Status::PAST_DUE, Status::GRACE => 'past_due',
+                default => 'not_changeable',
+            });
+        }
+
+        $current = $this->plans->get($row->plan_code) ?? throw new SubscriptionRefused('unknown_current_plan');
+        $target = $this->plans->get($planCode) ?? throw new SubscriptionRefused('unknown_plan');
+
+        if ($target->currency !== $current->currency) {
+            throw new SubscriptionRefused('currency_mismatch');
+        }
+
+        $connectionId = (string) $row->connection_id;
+        $environment = (string) $row->environment;
+        $price = $this->prices->priceOf($target, $connectionId, $environment) ?? throw new SubscriptionRefused('unmapped_price');
+        $direction = $this->plans->direction($current, $target);
+        $key = static fn (string $action) => 'afsub:' . $action . ':' . $row->uuid . ':' . $row->revision . ':' . $target->code;
+        $context = $this->context($row, $actorId);
+        $recurring = ($this->recurring)();
+
+        if ($direction === 0) {
+            if ($row->pending_price_ref === null) {
+                throw new SubscriptionRefused('same_plan');
+            }
+
+            return $this->result(CommandResult::DROP_SCHEDULED_CHANGE, $row,
+                $recurring->changePriceNow($context, (string) $row->subscription_ref, (string) $row->price_ref, $key('drop')));
+        }
+
+        if ($direction > 0) {
+            return $this->result(CommandResult::CHANGE_NOW, $row, $recurring->changePriceNow($context, (string) $row->subscription_ref, $price, $key('now')));
+        }
+
+        if ($row->pending_plan_code === $target->code) {
+            return new CommandResult(CommandResult::CHANGE_AT_PERIOD_END, 'confirmed', (string) $row->uuid);
+        }
+
+        return $this->result(CommandResult::CHANGE_AT_PERIOD_END, $row,
+            $recurring->schedulePriceChange($context, (string) $row->subscription_ref, $price, $key('later')));
+    }
+
+    /**
+     * Cancels at the period end (access stays until then) or now (access ends with the provider's state).
+     * No money is returned here.
+     *
+     * @throws SubscriptionRefused
+     */
+    public function cancel(string $subscriptionId, bool $atPeriodEnd, string $actorId): CommandResult
+    {
+        $this->enabled();
+        $row = $this->linked($subscriptionId);
+        $allowed = $atPeriodEnd ? [Status::ACTIVE] : [Status::ACTIVE, Status::CANCELED, Status::PAST_DUE, Status::INCOMPLETE];
+
+        if (!in_array($row->status, $allowed, true)) {
+            throw new SubscriptionRefused($row->status === Status::CANCELED ? 'already_canceled' : 'not_cancelable');
+        }
+
+        $action = $atPeriodEnd ? CommandResult::CANCEL_AT_PERIOD_END : CommandResult::CANCEL_NOW;
+
+        return $this->result($action, $row, ($this->recurring)()->cancel($this->context($row, $actorId), (string) $row->subscription_ref, $atPeriodEnd,
+            'afsub:' . $action . ':' . $row->uuid . ':' . $row->revision));
+    }
+
+    /** Takes back a cancel at the period end before that end. @throws SubscriptionRefused */
+    public function resume(string $subscriptionId, string $actorId): CommandResult
+    {
+        $this->enabled();
+        $row = $this->linked($subscriptionId);
+
+        if ($row->status !== Status::CANCELED || !(bool) $row->cancel_at_period_end) {
+            throw new SubscriptionRefused('not_canceled');
+        }
+
+        return $this->result(CommandResult::RESUME, $row, ($this->recurring)()->resume($this->context($row, $actorId), (string) $row->subscription_ref,
+            'afsub:resume:' . $row->uuid . ':' . $row->revision));
+    }
+
+    /**
+     * The subscriptions of a user, newest first, without provider credentials or customer data.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function forUser(string $environment, int $userId): array
+    {
+        return array_map(fn (object $row) => [
+            'id' => (string) $row->uuid,
+            'plan' => $row->plan_code,
+            'level' => $this->plans->get($row->plan_code)?->level,
+            'status' => (string) $row->status,
+            'current_period_end' => $row->current_period_end,
+            'cancel_at_period_end' => (bool) $row->cancel_at_period_end,
+            'pending_plan' => $row->pending_plan_code,
+            'pending_effective_at' => $row->pending_effective_at,
+            'grace_until' => in_array($row->status, Status::DUNNING, true) ? $row->grace_until : null,
+            'ended_at' => $row->ended_at,
+        ], array_reverse($this->store->forUser($environment, (string) $userId)));
+    }
+
+    private function checkConsent(WithdrawalConsent $consent): void
+    {
+        if (!$consent->accepted) {
+            throw new SubscriptionRefused('withdrawal_consent_required');
+        }
+
+        if ($consent->textVersion !== $this->settings->withdrawalTextVersion) {
+            throw new SubscriptionRefused('withdrawal_text_outdated');
+        }
+
+        $now = $this->clock->now();
+
+        if (!Time::valid($consent->acceptedAt) || strcmp($consent->acceptedAt, Time::addMinutes($now, intdiv(self::CONSENT_SKEW_SECONDS, 60))) > 0
+            || strcmp($consent->acceptedAt, Time::addMinutes($now, -self::CONSENT_MAX_AGE_MINUTES)) < 0) {
+            throw new SubscriptionRefused('invalid_consent_time');
+        }
+    }
+
+    private function linked(string $subscriptionId): object
+    {
+        $row = $this->store->findByUuid($subscriptionId) ?? throw new SubscriptionRefused('not_found');
+
+        if ($row->subscription_ref === null) {
+            throw new SubscriptionRefused('not_linked');
+        }
+
+        return $row;
+    }
+
+    private function enabled(): void
+    {
+        if (!$this->settings->enabled) {
+            throw new SubscriptionRefused('disabled');
+        }
+    }
+
+    private function context(object $row, string $actorId): ExecutionContext
+    {
+        $connection = ($this->connections)()->get((string) $row->connection_id);
+
+        return new ExecutionContext((string) $row->environment, $connection->id(), $connection->accountKey(), IntegrationEvent::newId(), substr($actorId, 0, 64));
+    }
+
+    private function result(string $action, object $row, SubscriptionResult $answer): CommandResult
+    {
+        return match ($answer->status) {
+            OutcomeStatus::REJECTED => throw new SubscriptionRefused('provider_rejected', $answer->errorCode),
+            OutcomeStatus::CONFIRMED => new CommandResult($action, 'confirmed', (string) $row->uuid),
+            OutcomeStatus::PENDING => new CommandResult($action, 'pending', (string) $row->uuid),
+            default => new CommandResult($action, 'unknown', (string) $row->uuid),
+        };
+    }
+}

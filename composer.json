@@ -1,0 +1,45 @@
+{
+  "name": "elcreator/afinasubscriptions",
+  "description": "aFinaSubscriptions: plans, subscription states, one order per paid period and membership levels for Evolution CMS, built on the aFina integration kernel.",
+  "type": "evolutioncms-plugin",
+  "keywords": ["evo", "evocms", "evolution-cms", "subscriptions", "recurring", "membership", "scommerce"],
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": "^8.3",
+    "ext-json": "*",
+    "evolution-cms/evolution": "^3.5.9",
+    "elcreator/afina": "@dev"
+  },
+  "require-dev": {
+    "pestphp/pest": "^4.0"
+  },
+  "suggest": {
+    "seiger/scommerce": "^1.4.2: one shop order per paid period, refundable from the order screen (needs PHP 8.4)"
+  },
+  "repositories": [
+    {
+      "type": "path",
+      "url": "../aFina"
+    }
+  ],
+  "autoload": {
+    "psr-4": {
+      "Elcreator\\aFinaSubscriptions\\": "src/"
+    }
+  },
+  "scripts": {
+    "test": "pest --no-coverage"
+  },
+  "extra": {
+    "laravel": {
+      "providers": [
+        "Elcreator\\aFinaSubscriptions\\aFinaSubscriptionsServiceProvider"
+      ]
+    }
+  },
+  "config": {
+    "allow-plugins": {
+      "pestphp/pest-plugin": true
+    }
+  }
+}

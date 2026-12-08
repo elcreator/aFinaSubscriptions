@@ -1,0 +1,282 @@
+<?php
+
+namespace Elcreator\aFinaSubscriptions\Subscriptions;
+
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
+use Elcreator\aFinaSubscriptions\Members\Members;
+use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
+use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
+use Elcreator\aFinaSubscriptions\Settings;
+use Elcreator\aFinaSubscriptions\State\StateMachine;
+use Elcreator\aFinaSubscriptions\State\Status;
+use Elcreator\aFinaSubscriptions\Support\Clock;
+use Elcreator\aFinaSubscriptions\Support\Time;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * The single writer of subscription state: applies the kernel's subscription events and the passing of
+ * deadlines. Each change locks the member, then the subscription (then its periods), writes, re-derives the
+ * status and lets Members publish a level change, all in one transaction with the outbox.
+ *
+ * - SubscriptionChanged applies only above the stored kernel revision; an older or repeated one changes nothing.
+ * - SubscriptionInvoicePaid is recorded once per connection and invoice; one for a subscription not known yet waits
+ *   as `unlinked` and is settled when the subscription is linked (by provider id or the local reference).
+ * - SubscriptionInvoiceFailed moves the start of the grace window back to the first failed attempt.
+ */
+final class StateApplier
+{
+    public function __construct(
+        private PriceRefs $prices,
+        private SubscriptionStore $store,
+        private Members $members,
+        private PeriodSettler $periods,
+        private Settings $settings,
+        private Clock $clock,
+    ) {
+    }
+
+    /** @return array<string, mixed> receipt */
+    public function changed(IntegrationEvent $event): array
+    {
+        $p = $event->payload;
+        $connectionId = (string) $event->connection_id;
+        $ref = (string) $p['subscription_id'];
+        $row = $this->linkable($this->store->resolve($connectionId, $ref, $p['local_ref'] ?? null), $connectionId, $ref, (string) $p['environment']);
+
+        if (!is_object($row)) {
+            return ['skipped' => $row];
+        }
+
+        return DB::transaction(function () use ($event, $p, $connectionId, $ref, $row) {
+            $member = $this->members->lock((string) $row->environment, (string) $row->local_user_id);
+            $row = $this->store->lock((int) $row->id);
+            $revision = (int) $p['revision'];
+
+            if ($revision <= (int) $row->kernel_revision) {
+                return ['skipped' => 'stale', 'revision' => (int) $row->kernel_revision];
+            }
+
+            $environment = (string) $row->environment;
+            $status = (string) $p['status'];
+            $plan = $this->prices->planFor((string) $p['price_ref'], $connectionId, $environment);
+            $pending = is_array($p['pending_change'] ?? null) ? $p['pending_change'] : null;
+            $pendingPlan = $pending === null ? null : $this->prices->planFor((string) $pending['price_ref'], $connectionId, $environment);
+            [$pastDueSince, $graceUntil, $failing] = $this->grace($row, $status, (string) $p['observed_at']);
+            $linking = $row->subscription_ref === null;
+
+            $row = $this->store->update($row, [
+                'subscription_ref' => $ref,
+                'provider_status' => $status,
+                'price_ref' => (string) $p['price_ref'],
+                'plan_code' => $plan?->code,
+                'current_period_start' => Time::canonical($p['current_period_start'] ?? null),
+                'current_period_end' => Time::canonical($p['current_period_end'] ?? null),
+                'cancel_at_period_end' => (bool) $p['cancel_at_period_end'],
+                'canceled_at' => Time::canonical($p['canceled_at'] ?? null),
+                'pending_price_ref' => $pending['price_ref'] ?? null,
+                'pending_effective_at' => Time::canonical($pending['effective_at'] ?? null),
+                'pending_plan_code' => $pendingPlan?->code,
+                'failing_since' => $failing,
+                'past_due_since' => $pastDueSince,
+                'grace_until' => $graceUntil,
+                'kernel_revision' => $revision,
+                'observed_at' => (string) $p['observed_at'],
+                // The price names no plan, or two: no level until config or the mapping says which.
+                'attention' => $plan === null ? 'unknown_price' : null,
+                'reconciled_at' => null,
+            ]);
+
+            $receipt = ['applied' => $revision];
+
+            if ($linking) {
+                foreach ($this->periods->waiting($connectionId, $ref) as $period) {
+                    [$row, $settled] = $this->periods->settle($period, $row);
+                    $receipt['periods'][] = $settled;
+                }
+            }
+
+            $row = $this->rederive($row);
+            $this->members->sync($member, (string) $p['observed_at'], $row, $event->event_id);
+
+            return $receipt + ['status' => $row->status];
+        }, 3);
+    }
+
+    /** @return array<string, mixed> receipt */
+    public function invoicePaid(IntegrationEvent $event): array
+    {
+        $p = $event->payload;
+        $connectionId = (string) $event->connection_id;
+        $ref = (string) $p['subscription_id'];
+        $found = $this->linkable($this->store->resolve($connectionId, $ref, $p['local_ref'] ?? null), $connectionId, $ref, (string) $p['environment']);
+        $row = is_object($found) ? $found : null;
+
+        return DB::transaction(function () use ($event, $p, $ref, $row) {
+            $member = $row === null ? null : $this->members->lock((string) $row->environment, (string) $row->local_user_id);
+            $row = $row === null ? null : $this->store->lock((int) $row->id);
+            [$period, $created] = $this->periods->record($event);
+
+            if (in_array($period->status, PeriodSettler::SETTLED, true)) {
+                return ['duplicate' => true, 'period' => $period->status];
+            }
+
+            if ($row === null || $member === null) {
+                return ['period' => PeriodSettler::UNLINKED, 'created' => $created];
+            }
+
+            if ($row->subscription_ref === null) {
+                $row = $this->store->update($row, ['subscription_ref' => $ref]);
+            }
+
+            [$row, $receipt] = $this->periods->settle($period, $row);
+            $row = $this->rederive($row);
+            $this->members->sync($member, (string) $p['paid_at'], $row, $event->event_id);
+
+            return $receipt + ['status' => $row->status];
+        }, 3);
+    }
+
+    /** @return array<string, mixed> receipt */
+    public function invoiceFailed(IntegrationEvent $event): array
+    {
+        $p = $event->payload;
+        $row = $this->store->findByRef((string) $event->connection_id, (string) $p['subscription_id']);
+
+        if ($row === null) {
+            return ['skipped' => 'unlinked'];
+        }
+
+        return DB::transaction(function () use ($event, $p, $row) {
+            $member = $this->members->lock((string) $row->environment, (string) $row->local_user_id);
+            $row = $this->store->lock((int) $row->id);
+            $failedAt = (string) $p['failed_at'];
+
+            // A failure of an invoice paid since, or older than the last payment, starts no grace window.
+            if ($row->last_paid_at !== null && strcmp($failedAt, (string) $row->last_paid_at) <= 0) {
+                return ['skipped' => 'paid_since'];
+            }
+
+            $failing = Time::earliest($row->failing_since, $failedAt);
+            $changes = ['failing_since' => $failing];
+
+            if ($row->provider_status === SubscriptionContract::PAST_DUE && $row->past_due_since !== null) {
+                $since = Time::earliest($row->past_due_since, $failing);
+                $changes += ['past_due_since' => $since, 'grace_until' => Time::addDays($since, $this->settings->graceDays)];
+            }
+
+            $row = $this->rederive($this->store->update($row, $changes));
+            $this->members->sync($member, $failedAt, $row, $event->event_id);
+
+            return ['failing_since' => $failing, 'status' => $row->status];
+        }, 3);
+    }
+
+    /**
+     * Re-derives a subscription whose deadline may have passed, e.g. from the tick.
+     *
+     * @return object|null the row as written when its status changed
+     */
+    public function expire(int $id): ?object
+    {
+        $row = $this->store->find($id);
+
+        if ($row === null) {
+            return null;
+        }
+
+        return DB::transaction(function () use ($row) {
+            $member = $this->members->lock((string) $row->environment, (string) $row->local_user_id);
+            $row = $this->store->lock((int) $row->id);
+            $deadline = $row->deadline_at;
+
+            if ($deadline === null || strcmp($this->clock->now(), (string) $deadline) < 0) {
+                return null;
+            }
+
+            $before = $row->status;
+            $row = $this->rederive($row);
+
+            if ($row->status === $before) {
+                return null;
+            }
+
+            $this->members->sync($member, (string) $deadline, $row, 'deadline:' . $row->uuid);
+
+            return $row;
+        }, 3);
+    }
+
+    /** Settles periods that waited for their subscription, once it is linked; e.g. from the tick. */
+    public function settleWaiting(string $connectionId, string $subscriptionRef): int
+    {
+        $row = $this->store->findByRef($connectionId, $subscriptionRef);
+
+        if ($row === null) {
+            return 0;
+        }
+
+        return DB::transaction(function () use ($row, $connectionId, $subscriptionRef) {
+            $member = $this->members->lock((string) $row->environment, (string) $row->local_user_id);
+            $row = $this->store->lock((int) $row->id);
+            $count = 0;
+            $paidAt = null;
+
+            foreach ($this->periods->waiting($connectionId, $subscriptionRef) as $period) {
+                [$row] = $this->periods->settle($period, $row);
+                $paidAt = max((string) $paidAt, (string) $period->paid_at);
+                $count++;
+            }
+
+            if ($count > 0) {
+                $row = $this->rederive($row);
+                $this->members->sync($member, (string) $paidAt, $row, 'settle:' . $row->uuid);
+            }
+
+            return $count;
+        }, 3);
+    }
+
+    /**
+     * The grace window after a provider state: [past_due_since, grace_until, failing_since]. It opens at the first
+     * failed attempt (else when past due was observed), survives the provider ending the subscription, and closes
+     * when the provider reports it active again.
+     *
+     * @return array{0: ?string, 1: ?string, 2: ?string}
+     */
+    private function grace(object $row, string $status, string $observedAt): array
+    {
+        $failing = $row->failing_since;
+
+        return match ($status) {
+            SubscriptionContract::ACTIVE => [null, null, null],
+            SubscriptionContract::PAST_DUE => (function () use ($row, $observedAt, $failing) {
+                $since = Time::earliest($row->provider_status === SubscriptionContract::PAST_DUE && $row->past_due_since !== null
+                    ? $row->past_due_since : $observedAt, $failing);
+
+                return [$since, Time::addDays($since, $this->settings->graceDays), $failing];
+            })(),
+            SubscriptionContract::CANCELED => $row->past_due_since !== null ? [$row->past_due_since, $row->grace_until, $failing] : [null, null, $failing],
+            default => [null, null, $failing],
+        };
+    }
+
+    private function rederive(object $row): object
+    {
+        $derived = StateMachine::derive(SubscriptionStore::facts($row), $this->clock->now());
+        $endedAt = $derived->status === Status::ENDED ? ($row->status === Status::ENDED && $row->ended_at !== null ? $row->ended_at : $derived->endedAt) : null;
+
+        return $this->store->update($row, ['status' => $derived->status, 'deadline_at' => $derived->deadline, 'ended_at' => $endedAt]);
+    }
+
+    /** The row, or why a kernel event cannot be applied to it. */
+    private function linkable(?object $row, string $connectionId, string $ref, string $environment): object|string
+    {
+        return match (true) {
+            $row === null => 'unlinked',
+            $row->connection_id !== $connectionId || $row->environment !== $environment => 'other_connection',
+            $row->subscription_ref !== null && $row->subscription_ref !== $ref => 'local_ref_conflict',
+            default => $row,
+        };
+    }
+}

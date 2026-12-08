@@ -1,0 +1,158 @@
+<?php
+
+use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionRefused;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    $this->app = afsubBoot();
+});
+
+function afsubRefusal(callable $call): string
+{
+    $e = afsubCaught($call);
+
+    expect($e)->toBeInstanceOf(SubscriptionRefused::class);
+
+    return $e->refusal;
+}
+
+it('stores the withdrawal waiver with the checkout and links it to the order of the first period', function () {
+    $uuid = afsubActive();
+    $row = afsubRow($uuid);
+    $consent = DB::table('afsub_consents')->where('subscription_id', $row->id)->first();
+    $period = DB::table('afsub_periods')->first();
+
+    expect($consent)->toMatchObject(['environment' => 'test', 'local_user_id' => '42', 'plan_code' => 'silver-monthly', 'text_version' => '2026-12',
+        'period_days' => 14, 'accepted_at' => '2026-12-06T09:58:00.000Z', 'order_source' => 'subscriptions', 'order_id' => $period->uuid]);
+});
+
+it('refuses a checkout without the waiver, with an old text, or with a consent time that is not plausible', function () {
+    $checkout = fn ($consent) => afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', $consent, 'https://site.example.test/ok',
+        'https://site.example.test/no', 'form-1');
+
+    expect(afsubRefusal(fn () => $checkout(afsubConsent(false))))->toBe('withdrawal_consent_required')
+        ->and(afsubRefusal(fn () => $checkout(afsubConsent(true, '2026-11'))))->toBe('withdrawal_text_outdated')
+        ->and(afsubRefusal(fn () => $checkout(afsubConsent(true, '2026-12', '2026-12-06T10:10:00.000Z'))))->toBe('invalid_consent_time')
+        ->and(afsubRefusal(fn () => $checkout(afsubConsent(true, '2026-12', '2026-12-04T10:00:00.000Z'))))->toBe('invalid_consent_time')
+        ->and(afsubRefusal(fn () => $checkout(afsubConsent(true, '2026-12', '2026-12-06 09:58:00'))))->toBe('invalid_consent_time')
+        ->and(DB::table('afsub_subscriptions')->count())->toBe(0)
+        ->and(afsubMock()->subscriptionCalls)->toBe([]);
+});
+
+it('takes the withdrawal period and text version from config', function () {
+    $this->app = afsubBoot(['withdrawal' => ['period_days' => 30, 'text_version' => 'v7']]);
+    afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(true, 'v7'), 'https://site.example.test/ok', 'https://site.example.test/no', 'f');
+
+    expect(DB::table('afsub_consents')->value('period_days'))->toBe(30);
+});
+
+it('returns the same checkout for the same form intent and refuses another plan on it', function () {
+    $first = afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(), 'https://site.example.test/ok', 'https://site.example.test/no', 'form-1');
+    $again = afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(), 'https://site.example.test/ok', 'https://site.example.test/no', 'form-1');
+
+    expect($first->subscriptionId)->toBe($again->subscriptionId)
+        ->and($first->redirectUrl)->toBe($again->redirectUrl)
+        ->and($first->redirectUrl)->toStartWith('https://mock.invalid/checkout/')
+        ->and(array_column(afsubMock()->subscriptionCalls, 'method'))->toBe(['checkout'])
+        ->and(DB::table('afsub_subscriptions')->count())->toBe(1)
+        ->and(afsubRefusal(fn () => afsubCheckout('gold-monthly')))->toBe('intent_conflict');
+});
+
+it('refuses a second subscription while one gives access, but not in the other environment', function () {
+    afsubActive();
+
+    expect(afsubRefusal(fn () => afsubCheckout('gold-monthly', 42, 'form-2')))->toBe('already_subscribed')
+        ->and(afsubCheckout('gold-monthly', 42, 'form-2', 'live'))->toBeString()
+        ->and(afsubCheckout('gold-monthly', 43, 'form-2'))->toBeString();
+});
+
+it('refuses unknown plans, users and environments, a missing connection and a plan without a provider price', function () {
+    $this->app = afsubBoot(['connections' => ['test' => null, 'live' => null],
+        'plans' => afsubConfig()['plans'] + ['gold-yearly' => ['level' => 'gold', 'interval' => 'year', 'amount_minor' => 14900, 'currency' => 'EUR',
+            'sku' => 'SUB-GOLD-YEARLY']]]);
+
+    expect(afsubRefusal(fn () => afsubCheckout('platinum')))->toBe('unknown_plan')
+        ->and(afsubRefusal(fn () => afsubCheckout('silver-monthly', 0)))->toBe('invalid_user')
+        ->and(afsubRefusal(fn () => afsubCheckout('silver-monthly', 42, 'form-1', 'staging')))->toBe('invalid_environment')
+        ->and(afsubRefusal(fn () => afsubCheckout('silver-monthly', 42, 'bad key!')))->toBe('invalid_intent')
+        ->and(afsubRefusal(fn () => afsubCheckout('silver-monthly')))->toBe('no_connection');
+
+    $this->app = afsubBoot(['plans' => afsubConfig()['plans'] + ['gold-yearly' => ['level' => 'gold', 'interval' => 'year', 'amount_minor' => 14900,
+        'currency' => 'EUR', 'sku' => 'SUB-GOLD-YEARLY']]]);
+
+    expect(afsubRefusal(fn () => afsubCheckout('gold-yearly')))->toBe('unmapped_price')
+        ->and(afsubRefusal(fn () => afsubSubscriptions()->changePlan('00000000-0000-0000-0000-000000000000', 'gold-monthly', 'u')))->toBe('not_found');
+});
+
+it('refuses plan changes that are not allowed now', function () {
+    $this->app = afsubBoot(['plans' => afsubConfig()['plans'] + ['gold-usd' => ['level' => 'gold', 'interval' => 'month', 'amount_minor' => 1690,
+        'currency' => 'USD', 'sku' => 'SUB-GOLD-USD', 'price_refs' => ['test' => 'price_gold_usd']]]]);
+    $pending = afsubCheckout();
+
+    expect(afsubRefusal(fn () => afsubSubscriptions()->changePlan($pending, 'gold-monthly', 'u')))->toBe('not_linked');
+
+    afsubWebhook('evt_sub_1', 'subscription.updated', afsubState($pending));
+    afsubDeliver();
+
+    expect(afsubRefusal(fn () => afsubSubscriptions()->changePlan($pending, 'gold-monthly', 'u')))->toBe('not_changeable')
+        ->and(afsubRefusal(fn () => afsubSubscriptions()->resume($pending, 'u')))->toBe('not_canceled');
+
+    afsubWebhook('evt_in_1', 'invoice.paid', afsubInvoice('in_1', $pending));
+    afsubDeliver();
+    afsubSeedRemote($pending);
+
+    expect(afsubRefusal(fn () => afsubSubscriptions()->changePlan($pending, 'gold-usd', 'u')))->toBe('currency_mismatch')
+        ->and(afsubRefusal(fn () => afsubSubscriptions()->changePlan($pending, 'nope', 'u')))->toBe('unknown_plan');
+
+    afsubSubscriptions()->cancel($pending, true, 'u');
+    afsubDeliver();
+
+    expect(afsubRefusal(fn () => afsubSubscriptions()->changePlan($pending, 'gold-monthly', 'u')))->toBe('resume_first')
+        ->and(afsubRefusal(fn () => afsubSubscriptions()->cancel($pending, true, 'u')))->toBe('already_canceled');
+
+    afsubAt('2027-01-06 10:00:00');
+    afsubWebhook('evt_sub_2', 'subscription.updated', afsubState($pending, ['status' => 'past_due', 'occurred_at' => '2027-01-06T09:59:10.000Z']));
+    afsubDeliver();
+
+    expect(afsubRefusal(fn () => afsubSubscriptions()->changePlan($pending, 'gold-monthly', 'u')))->toBe('past_due');
+});
+
+it('reports a change the provider rejects without changing anything', function () {
+    $uuid = afsubActive();
+    afsubMock()->nextSubscriptionOutcome = Elcreator\aFina\Finance\Data\OutcomeStatus::REJECTED;
+
+    $e = afsubCaught(fn () => afsubSubscriptions()->changePlan($uuid, 'gold-monthly', 'u'));
+    afsubDeliver();
+
+    expect([$e->refusal, $e->providerCode])->toBe(['provider_rejected', 'card_declined'])
+        ->and($e->messageKey())->toBe('aFinaSubscriptions::global.refused_provider_rejected')
+        ->and(afsubRow($uuid)->plan_code)->toBe('silver-monthly');
+});
+
+it('refuses every command when the package is switched off', function () {
+    $this->app = afsubBoot(['enable' => false]);
+
+    expect(afsubRefusal(fn () => afsubCheckout()))->toBe('disabled');
+});
+
+it('lists the subscriptions of a user without provider references', function () {
+    $uuid = afsubActive();
+    $list = afsubSubscriptions()->forUser('test', 42);
+
+    expect($list)->toBe([[
+        'id' => $uuid, 'plan' => 'silver-monthly', 'level' => 'silver', 'status' => 'active', 'current_period_end' => AFSUB_PERIOD_END,
+        'cancel_at_period_end' => false, 'pending_plan' => null, 'pending_effective_at' => null, 'grace_until' => null, 'ended_at' => null,
+    ]])->and(json_encode($list))->not->toContain('sub_1')->and(afsubSubscriptions()->forUser('live', 42))->toBe([]);
+});
+
+it('has an English message for every refusal code the commands use', function () {
+    $messages = require afsubPath('lang/en/global.php');
+    preg_match_all("/SubscriptionRefused\\(\\s*'([a-z_]+)'/", file_get_contents(afsubPath('src/Subscriptions/Subscriptions.php')), $direct);
+    preg_match_all("/=> '([a-z_]+)',/", file_get_contents(afsubPath('src/Subscriptions/Subscriptions.php')), $mapped);
+
+    foreach (array_unique([...$direct[1], ...array_intersect($mapped[1], ['resume_first', 'past_due', 'not_changeable', 'already_canceled', 'not_cancelable'])]) as $code) {
+        expect($messages)->toHaveKey('refused_' . $code);
+    }
+
+    expect($messages)->toHaveKeys(['refused_already_canceled', 'refused_not_cancelable', 'remedy_minimisation', 'remedy_config']);
+});

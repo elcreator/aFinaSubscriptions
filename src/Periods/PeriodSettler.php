@@ -1,0 +1,244 @@
+<?php
+
+namespace Elcreator\aFinaSubscriptions\Periods;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Finance\Subscriptions\AllocationConflictException;
+use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
+use Elcreator\aFinaSubscriptions\Events\AllowanceContract;
+use Elcreator\aFinaSubscriptions\Orders\OrderRef;
+use Elcreator\aFinaSubscriptions\Orders\PeriodOrder;
+use Elcreator\aFinaSubscriptions\Orders\PeriodOrders;
+use Elcreator\aFinaSubscriptions\Plans\Plan;
+use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
+use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
+use Elcreator\aFinaSubscriptions\Settings;
+use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
+use Elcreator\aFinaSubscriptions\Support\Time;
+use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+/**
+ * Paid periods (afsub_periods): one row per paid invoice, unique by connection and invoice, then its order, the
+ * aFina allocation that publishes the held PaymentCaptured, and the allowances of the period. Runs inside the
+ * caller's transaction, after the member and subscription locks; the period row is locked last.
+ *
+ * Statuses: `unlinked` (no subscription known yet), `allocated` (order written and allocated), `no_charge` (a
+ * zero invoice: nothing to allocate), `attention` (nothing written; see the attention code). Only `allocated` and
+ * `no_charge` count as paid: unknown plans, other currencies and allocation conflicts give no access.
+ */
+final class PeriodSettler
+{
+    public const TABLE = 'afsub_periods';
+    public const GRANTS = 'afsub_grants';
+
+    public const UNLINKED = 'unlinked';
+    public const ALLOCATED = 'allocated';
+    public const NO_CHARGE = 'no_charge';
+    public const ATTENTION = 'attention';
+    public const SETTLED = [self::ALLOCATED, self::NO_CHARGE, self::ATTENTION];
+
+    public function __construct(
+        private PlanCatalog $plans,
+        private PriceRefs $prices,
+        private SubscriptionStore $subscriptions,
+        private PeriodOrders $orders,
+        private SubscriptionInvoices $invoices,
+        private Consents $consents,
+        private EventPublisher $publisher,
+        private Settings $settings,
+    ) {
+    }
+
+    /**
+     * Records the paid invoice of a SubscriptionInvoicePaid once and locks its row.
+     *
+     * @return array{0: object, 1: bool} the locked row and whether this call created it
+     */
+    public function record(IntegrationEvent $event): array
+    {
+        $p = $event->payload;
+        $now = Carbon::now();
+        $created = DB::table(self::TABLE)->insertOrIgnore([
+            'uuid' => (string) Str::uuid(),
+            'environment' => (string) $p['environment'],
+            'connection_id' => (string) $event->connection_id,
+            'invoice_ref' => (string) $p['invoice_id'],
+            'subscription_ref' => (string) $p['subscription_id'],
+            'subscription_id' => null,
+            'billing_reason' => (string) $p['billing_reason'],
+            'period_start' => Time::canonical($p['period_start'] ?? null),
+            'period_end' => Time::canonical($p['period_end'] ?? null),
+            'plan_code' => null,
+            'price_ref' => (string) ($p['price_ref'] ?? ''),
+            'amount_minor' => (int) $p['amount_minor'],
+            'currency' => (string) $p['currency'],
+            'payment_id' => (string) $p['payment_id'],
+            'paid_at' => (string) $p['paid_at'],
+            'status' => self::UNLINKED,
+            'event_id' => $event->event_id,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]) > 0;
+
+        $row = DB::table(self::TABLE)->where('connection_id', (string) $event->connection_id)->where('invoice_ref', (string) $p['invoice_id'])
+            ->lockForUpdate()->first();
+
+        return [$row, $created];
+    }
+
+    /** @return list<object> unlinked periods of a provider subscription, locked */
+    public function waiting(string $connectionId, string $subscriptionRef): array
+    {
+        return DB::table(self::TABLE)->where('connection_id', $connectionId)->where('subscription_ref', $subscriptionRef)
+            ->where('status', self::UNLINKED)->orderBy('id')->lockForUpdate()->get()->all();
+    }
+
+    /**
+     * Settles a locked period for the locked subscription: order, allocation, allowances. Returns the subscription
+     * as written (its paid count may rise) and a short receipt.
+     *
+     * @return array{0: object, 1: array<string, mixed>}
+     */
+    public function settle(object $period, object $subscription): array
+    {
+        if (in_array($period->status, self::SETTLED, true)) {
+            return [$subscription, ['period' => $period->status]];
+        }
+
+        $plan = $period->price_ref !== ''
+            ? $this->prices->planFor((string) $period->price_ref, (string) $period->connection_id, (string) $period->environment)
+            : $this->plans->get($subscription->plan_code);
+        $attention = match (true) {
+            $plan === null => 'unknown_price',
+            $plan->currency !== $period->currency => 'currency_mismatch',
+            default => null,
+        };
+
+        if ($attention !== null) {
+            $this->write($period, ['subscription_id' => $subscription->id, 'plan_code' => $plan?->code, 'status' => self::ATTENTION, 'attention' => $attention]);
+
+            return [$subscription, ['period' => self::ATTENTION, 'attention' => $attention]];
+        }
+
+        $changes = ['subscription_id' => $subscription->id, 'plan_code' => $plan->code];
+
+        if ((int) $period->amount_minor === 0) {
+            $changes['status'] = self::NO_CHARGE;
+        } else {
+            try {
+                // A savepoint: a conflict undoes the order written for it, and the period is still recorded.
+                [$ref, $allocation] = DB::transaction(function () use ($period, $subscription, $plan) {
+                    $ref = $this->orders->create($this->order($period, $subscription, $plan));
+
+                    return [$ref, $this->invoices->allocate((string) $period->connection_id, (string) $period->invoice_ref, $ref->source, $ref->type, $ref->id)];
+                });
+            } catch (AllocationConflictException) {
+                // E.g. a refund made in the provider's dashboard already allocated the held payment.
+                $this->write($period, $changes + ['status' => self::ATTENTION, 'attention' => 'allocation_conflict']);
+
+                return [$subscription, ['period' => self::ATTENTION, 'attention' => 'allocation_conflict']];
+            }
+
+            /** @var OrderRef $ref */
+            $changes += ['status' => self::ALLOCATED, 'order_source' => $ref->source, 'order_type' => $ref->type, 'order_id' => $ref->id,
+                'allocation' => $allocation->status];
+            $this->consents->linkOrder((int) $subscription->id, $ref->source, $ref->id);
+        }
+
+        $period = $this->write($period, $changes);
+        $subscription = $this->subscriptions->update($subscription, [
+            'paid_periods' => (int) $subscription->paid_periods + 1,
+            'last_paid_at' => max((string) $subscription->last_paid_at, (string) $period->paid_at),
+            'failing_since' => $subscription->failing_since !== null && strcmp((string) $period->paid_at, (string) $subscription->failing_since) >= 0
+                ? null : $subscription->failing_since,
+        ]);
+        $granted = $this->grant($period, $subscription, $plan);
+
+        return [$subscription, array_filter(['period' => $period->status, 'order_id' => $period->order_id, 'allowances' => $granted ?: null])];
+    }
+
+    /** Publishes AllowanceGranted once per subscription, kind and period end; returns the kinds granted. */
+    private function grant(object $period, object $subscription, Plan $plan): array
+    {
+        $reasons = $this->settings->allowancesOnUpdate ? ['create', 'cycle', 'update'] : ['create', 'cycle'];
+
+        if ($plan->allowances === [] || !in_array($period->billing_reason, $reasons, true)
+            || $period->period_start === null || $period->period_end === null || strcmp((string) $period->period_end, (string) $period->period_start) <= 0) {
+            return [];
+        }
+
+        $granted = [];
+
+        foreach ($plan->allowances as $kind => $quantity) {
+            $event = AllowanceContract::event([
+                'allowance_id' => AllowanceContract::allowanceId((string) $period->uuid, $kind),
+                'environment' => (string) $period->environment,
+                'local_user_id' => (string) $subscription->local_user_id,
+                'allowance' => $kind,
+                'quantity' => $quantity,
+                'period_start' => (string) $period->period_start,
+                'period_end' => (string) $period->period_end,
+                'subscription_id' => (string) $subscription->uuid,
+                'plan_ref' => $plan->code,
+            ], (string) $subscription->uuid, (string) $period->connection_id, (string) $period->paid_at, (string) $period->event_id);
+
+            $now = Carbon::now();
+            $inserted = DB::table(self::GRANTS)->insertOrIgnore([
+                'allowance_id' => $event->payload['allowance_id'],
+                'subscription_id' => $subscription->id,
+                'period_id' => $period->id,
+                'kind' => $kind,
+                'quantity' => $quantity,
+                'period_end' => (string) $period->period_end,
+                'event_id' => $event->event_id,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]) > 0;
+
+            if ($inserted) {
+                $this->publisher->publish($event);
+                $granted[] = $kind;
+            }
+        }
+
+        return $granted;
+    }
+
+    private function order(object $period, object $subscription, Plan $plan): PeriodOrder
+    {
+        $consent = $this->consents->forSubscription((int) $subscription->id);
+
+        return new PeriodOrder(
+            (string) $period->uuid,
+            (string) $period->environment,
+            (string) $period->connection_id,
+            (string) $period->invoice_ref,
+            (string) $subscription->uuid,
+            (string) $subscription->local_user_id,
+            $plan,
+            (string) $period->billing_reason,
+            $period->period_start,
+            $period->period_end,
+            (int) $period->amount_minor,
+            (string) $period->currency,
+            $consent === null ? null : ['accepted_at' => $consent['accepted_at'], 'text_version' => $consent['text_version'], 'period_days' => $consent['period_days']],
+        );
+    }
+
+    /** @param array<string, mixed> $changes */
+    private function write(object $period, array $changes): object
+    {
+        DB::table(self::TABLE)->where('id', $period->id)->update($changes + ['updated_at' => Carbon::now()]);
+        $next = clone $period;
+
+        foreach ($changes as $column => $value) {
+            $next->$column = $value;
+        }
+
+        return $next;
+    }
+}

@@ -1,0 +1,64 @@
+<?php
+
+namespace Elcreator\aFinaSubscriptions;
+
+/** The package settings other than plans, read once from config with safe bounds. */
+final readonly class Settings
+{
+    public const WRITERS = ['auto', 'scommerce', 'records'];
+
+    /** @param array<string, ?string> $connections connection id per environment */
+    public function __construct(
+        public bool $enabled = true,
+        public array $connections = [],
+        public int $graceDays = 7,
+        public int $withdrawalDays = 14,
+        public string $withdrawalTextVersion = '1',
+        public ?int $taxRateBp = null,
+        public ?string $taxCode = null,
+        public bool $allowancesOnUpdate = false,
+        public string $writer = 'auto',
+        public string $methodCode = 'card',
+        public int $pendingAfterMinutes = 60,
+        public int $reconcileEveryMinutes = 60,
+    ) {
+    }
+
+    /** @param array<string, mixed> $config `cms.settings.aFinaSubscriptions` */
+    public static function fromConfig(array $config): self
+    {
+        $int = static fn (mixed $v, int $default, int $min, int $max): int => is_numeric($v) ? max($min, min($max, (int) $v)) : $default;
+        $connections = [];
+
+        foreach (['live', 'test'] as $environment) {
+            $id = $config['connections'][$environment] ?? null;
+            $connections[$environment] = is_string($id) && trim($id) !== '' ? trim($id) : null;
+        }
+
+        $rate = $config['tax']['rate_bp'] ?? null;
+        $code = $config['tax']['code'] ?? null;
+        $writer = (string) ($config['orders']['writer'] ?? 'auto');
+        $method = (string) ($config['orders']['method_code'] ?? 'card');
+        $version = trim((string) ($config['withdrawal']['text_version'] ?? '1'));
+
+        return new self(
+            enabled: (bool) ($config['enable'] ?? true),
+            connections: $connections,
+            graceDays: $int($config['grace_days'] ?? null, 7, 0, 90),
+            withdrawalDays: $int($config['withdrawal']['period_days'] ?? null, 14, 0, 365),
+            withdrawalTextVersion: $version !== '' ? substr($version, 0, 32) : '1',
+            taxRateBp: is_int($rate) && $rate >= 0 && $rate <= 10000 ? $rate : null,
+            taxCode: is_string($code) && trim($code) !== '' ? substr(trim($code), 0, 32) : null,
+            allowancesOnUpdate: (bool) ($config['allowances_on_update'] ?? false),
+            writer: in_array($writer, self::WRITERS, true) ? $writer : 'auto',
+            methodCode: preg_match('/^[a-z][a-z0-9_]{0,31}$/D', $method) ? $method : 'card',
+            pendingAfterMinutes: $int($config['reconcile']['pending_after_minutes'] ?? null, 60, 1, 10080),
+            reconcileEveryMinutes: $int($config['reconcile']['every_minutes'] ?? null, 60, 1, 10080),
+        );
+    }
+
+    public function connectionFor(string $environment): ?string
+    {
+        return $this->connections[$environment] ?? null;
+    }
+}
