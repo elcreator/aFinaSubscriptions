@@ -52,12 +52,15 @@ return [
 
     // Right of withdrawal for digital content: the customer agrees to immediate access and loses the right to
     // withdraw. Raise text_version whenever the text changes; a checkout with another version is refused.
+    // Legal basis (docs/legal-basis.md): period_days LB-EU-CRD-9-1, LB-SK-CONSUMER-20-1; the waiver
+    // LB-EU-CRD-16-M, LB-SK-CONSUMER-19-1-M.
     'withdrawal' => [
         'period_days' => 14,
         'text_version' => '1',
     ],
 
-    // Tax of the period orders: the rate in basis points (2300 = 23 %), null for none. Plan prices include it.
+    // Tax of the period orders: the rate in basis points (2300 = 23 %, SK basic rate: LB-SK-VAT-27-1), null for
+    // none. Plan prices include it.
     'tax' => [
         'rate_bp' => null,
         'code' => null,

@@ -102,3 +102,24 @@ it('keeps the version in the provider, composer metadata and the change log in s
         ->and($composer['extra']['laravel']['providers'])->toBe([$provider])
         ->and(file_get_contents(afsubPath('CHANGELOG.md')))->toContain('## ' . $provider::VERSION);
 });
+
+it('documents every legal basis it references, and references the legal constants it uses', function () {
+    $doc = file_get_contents(afsubPath('docs/legal-basis.md'));
+    preg_match_all('/^## (LB-[A-Z0-9-]+):/m', $doc, $entries);
+    $code = implode("\n", [...array_values(afsubSources()), file_get_contents(afsubPath('config/aFinaSubscriptions.php')), file_get_contents(afsubPath('README.md'))]);
+    preg_match_all('/LB-[A-Z0-9]+(?:-[A-Z0-9]+)*/', $code, $used);
+
+    expect($entries[1])->toEqualCanonicalizing(['LB-EU-CRD-9-1', 'LB-EU-CRD-16-M', 'LB-SK-CONSUMER-20-1', 'LB-SK-CONSUMER-19-1-M', 'LB-SK-VAT-27-1'])
+        ->and(array_diff(array_unique($used[0]), $entries[1]))->toBe([])
+        ->and(array_diff($entries[1], array_unique($used[0])))->toBe([])
+        ->and(preg_match("/'period_days' => 14,/", file_get_contents(afsubPath('config/aFinaSubscriptions.php'))))->toBe(1)
+        ->and(file_get_contents(afsubPath('config/aFinaSubscriptions.php')))->toContain('LB-SK-CONSUMER-20-1');
+
+    foreach (preg_split('/^## /m', $doc) as $section) {
+        if (str_starts_with($section, 'LB-')) {
+            foreach (['**Status:**', '**Jurisdiction:**', '**Act:**', '**Provision:**', '**Checked:**', '**Source:**', '**Used in:**'] as $field) {
+                expect($section)->toContain($field);
+            }
+        }
+    }
+});

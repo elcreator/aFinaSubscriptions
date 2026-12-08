@@ -27,8 +27,8 @@ Put the settings under `cms.settings.aFinaSubscriptions`; `config/aFinaSubscript
         'price_refs' => ['live' => '...', 'test' => '...']],
 ],
 'connections' => ['live' => '<aFina connection id>', 'test' => '<aFina connection id>'],
-'tax' => ['rate_bp' => 2300],                 // e.g. 23 %; prices include it
-'withdrawal' => ['period_days' => 14, 'text_version' => '2026-12'],
+'tax' => ['rate_bp' => 2300],                 // e.g. 23 % (LB-SK-VAT-27-1); prices include it
+'withdrawal' => ['period_days' => 14, 'text_version' => '2026-12'],  // LB-EU-CRD-9-1, LB-SK-CONSUMER-20-1
 ```
 
 Each plan's provider price is looked up in two places, in this order:
@@ -62,6 +62,8 @@ For digital content, the customer agrees to immediate access and so waives the r
 - given at a plausible time: not more than 5 minutes in the future, and not older than 24 hours.
 
 The package stores the consent time, the text version, the withdrawal period (`withdrawal.period_days`) and the plan with the subscription. The consent is linked to the order of the first paid period.
+
+The legal basis of the withdrawal period, the waiver and the VAT example is in [docs/legal-basis.md](docs/legal-basis.md) (LB-EU-CRD-9-1, LB-EU-CRD-16-M, LB-SK-CONSUMER-20-1, LB-SK-CONSUMER-19-1-M, LB-SK-VAT-27-1). Some entries are still unverified, and it is an open question whether the digital-content waiver applies to a subscription service at all.
 
 ## States
 

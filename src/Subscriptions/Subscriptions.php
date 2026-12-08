@@ -267,6 +267,7 @@ final class Subscriptions
         ], array_reverse($this->store->forUser($environment, (string) $userId)));
     }
 
+    /** The digital-content waiver: LB-EU-CRD-16-M, LB-SK-CONSUMER-19-1-M (docs/legal-basis.md). */
     private function checkConsent(WithdrawalConsent $consent): void
     {
         if (!$consent->accepted) {

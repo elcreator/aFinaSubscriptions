@@ -14,7 +14,7 @@ final readonly class Settings
         public bool $enabled = true,
         public array $connections = [],
         public int $graceDays = 7,
-        public int $withdrawalDays = 14,
+        public int $withdrawalDays = 14, // LB-EU-CRD-9-1, LB-SK-CONSUMER-20-1
         public string $withdrawalTextVersion = '1',
         public ?int $taxRateBp = null,
         public ?string $taxCode = null,
@@ -51,7 +51,7 @@ final readonly class Settings
             enabled: (bool) ($config['enable'] ?? true),
             connections: $connections,
             graceDays: $int($config['grace_days'] ?? null, 7, 0, 90),
-            withdrawalDays: $int($config['withdrawal']['period_days'] ?? null, 14, 0, 365),
+            withdrawalDays: $int($config['withdrawal']['period_days'] ?? null, 14, 0, 365), // LB-EU-CRD-9-1, LB-SK-CONSUMER-20-1
             withdrawalTextVersion: $version !== '' ? substr($version, 0, 32) : '1',
             taxRateBp: is_int($rate) && $rate >= 0 && $rate <= 10000 ? $rate : null,
             taxCode: is_string($code) && trim($code) !== '' ? substr(trim($code), 0, 32) : null,

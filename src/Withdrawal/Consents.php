@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\DB;
 /**
  * Withdrawal waivers, one per subscription (afsub_consents): when, which text version, which withdrawal period
  * applied then, and the order of the first paid period once it exists. A refund policy reads the period from here,
- * not from today's config.
+ * not from today's config. Legal basis: LB-EU-CRD-16-M, LB-SK-CONSUMER-19-1-M (docs/legal-basis.md).
  */
 final class Consents
 {
