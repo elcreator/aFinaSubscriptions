@@ -46,6 +46,7 @@ final class WithdrawalWindow
         $reason = match (true) {
             $consent['mode'] !== 'service' => 'waived',
             $closes === null => 'not_concluded',
+            strcmp($at, (string) $concluded) < 0 => 'before_conclusion',
             strcmp($at, $closes) >= 0 => 'expired',
             default => 'open',
         };

@@ -96,6 +96,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             static fn () => $app->make(ConnectionRepository::class),
             static fn () => $app->make(SubscriptionInvoices::class),
             $app->make(Consents::class),
+            $app->make(PeriodSettler::class),
             $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null,
         ));
 

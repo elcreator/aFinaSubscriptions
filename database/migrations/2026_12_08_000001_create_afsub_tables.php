@@ -49,6 +49,12 @@ return new class extends Migration
                 $table->string('attention', 64)->nullable();
                 $table->string('cancel_requested_at', 24)->nullable();
                 $table->string('reconciled_at', 24)->nullable();
+                // The grace-end cancel: a claim taken under the locks before the provider call, and its outcome
+                // (claimed, superseded by a recovery, requested, rejected) with the grace window it was for.
+                $table->string('grace_cancel_claim', 36)->nullable();
+                $table->string('grace_cancel_claimed_at', 24)->nullable();
+                $table->string('grace_cancel_status', 16)->nullable();
+                $table->string('grace_cancel_window', 24)->nullable();
                 $table->timestamps();
                 $table->unique(['connection_id', 'subscription_ref']);
                 $table->unique(['environment', 'local_user_id', 'intent_key']);
@@ -82,7 +88,12 @@ return new class extends Migration
                 $table->string('order_id', 64)->nullable();
                 $table->string('allocation', 16)->nullable();
                 $table->string('event_id', 36);
+                // refund_due: money taken for a subscription the grace-end cancel ended; R02 refunds it. It pays for no access.
+                $table->string('refund_status', 16)->nullable();
+                $table->string('refund_reason', 32)->nullable();
+                $table->string('refund_alerted_at', 24)->nullable();
                 $table->timestamps();
+                $table->index('refund_status');
                 $table->unique(['connection_id', 'invoice_ref']);
                 $table->index(['status', 'id']);
                 $table->index('subscription_id');
@@ -114,6 +125,21 @@ return new class extends Migration
                 $table->string('event_id', 36);
                 $table->timestamps();
                 $table->unique(['subscription_id', 'kind', 'period_end']);
+            });
+        }
+
+        // Failed invoices of a subscription not linked yet, applied once it is: the grace window opens at the first failure.
+        if (!Schema::hasTable('afsub_failures')) {
+            Schema::create('afsub_failures', function (Blueprint $table) {
+                $table->id();
+                $table->string('connection_id', 36);
+                $table->string('subscription_ref', 128);
+                $table->string('invoice_ref', 128);
+                $table->string('failed_at', 24);
+                $table->string('event_id', 36);
+                $table->timestamps();
+                $table->unique(['connection_id', 'invoice_ref', 'failed_at']);
+                $table->index(['connection_id', 'subscription_ref']);
             });
         }
 
@@ -160,7 +186,7 @@ return new class extends Migration
 
     public function down(): void
     {
-        foreach (['afsub_consents', 'afsub_checkouts', 'afsub_grants', 'afsub_members', 'afsub_periods', 'afsub_subscriptions'] as $table) {
+        foreach (['afsub_consents', 'afsub_checkouts', 'afsub_failures', 'afsub_grants', 'afsub_members', 'afsub_periods', 'afsub_subscriptions'] as $table) {
             Schema::dropIfExists($table);
         }
     }

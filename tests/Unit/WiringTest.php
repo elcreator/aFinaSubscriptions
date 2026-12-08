@@ -98,7 +98,7 @@ it('runs a tick that has nothing to do without calling the provider', function (
     $calls = count(afsubMock()->subscriptionCalls);
 
     expect($app->make(Ticker::class)->run())->toBe(['expired' => 0, 'cancel_requested' => 0, 'reconciled' => 0, 'settled' => 0, 'reallocated' => 0,
-        'announced' => 0, 'unannounced' => 0, 'purged' => 0])
+        'announced' => 0, 'unannounced' => 0, 'refund_due' => 0, 'purged' => 0])
         ->and(afsubMock()->subscriptionCalls)->toHaveCount($calls);
 });
 

@@ -41,7 +41,8 @@ it('works out what the consumer owes for the first period pro rata temporis, and
         'amount_minor' => 690, 'charge_minor' => 67, 'refund_minor' => 623, 'used_seconds' => 3 * 86400, 'total_seconds' => 31 * 86400,
     ])
         ->and(afsubWindow()->proRata($uuid, AFSUB_PERIOD_START))->toMatchArray(['charge_minor' => 0, 'refund_minor' => 690])
-        ->and(afsubWindow()->proRata($uuid, '2026-12-06T09:00:00.000Z'))->toMatchArray(['charge_minor' => 0, 'used_seconds' => 0])
+        ->and(afsubWindow()->proRata($uuid, '2026-12-06T09:00:00.000Z'))->toBeNull()
+        ->and(afsubWindow()->state($uuid, '2026-12-06T09:58:59.999Z'))->toMatchArray(['open' => false, 'reason' => 'before_conclusion'])
         ->and(afsubWindow()->proRata($uuid, '2026-12-20T09:59:00.000Z'))->toBeNull()
         ->and(afsubWindow()->proRata($uuid, 'yesterday'))->toBeNull();
 });

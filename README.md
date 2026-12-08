@@ -76,8 +76,8 @@ The package stores the mode, the consent time, the text version, the withdrawal 
 
 **Window and amount.** `Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow` answers two questions:
 
-- `state($subscriptionId)`: whether the window is open. It runs from the conclusion of the contract, that is the first paid period. Renewals and plan changes open no new window (LB-CJEU-C-565-22). In `content` mode it is never open.
-- `proRata($subscriptionId, $withdrawnAt)`: what the consumer owes for the first period, pro rata temporis (LB-CJEU-C-641-19), and what to refund.
+- `state($subscriptionId)`: whether the window is open. It runs from the conclusion of the contract, that is the first paid period. Renewals and plan changes open no new window (LB-CJEU-C-565-22). In `content` mode it is never open. A time before the conclusion is not in the window (`before_conclusion`).
+- `proRata($subscriptionId, $withdrawnAt)`: what the consumer owes for the first period, pro rata temporis (LB-CJEU-C-641-19), and what to refund. It returns null whenever the window is not open at `$withdrawnAt`, including before the conclusion.
 
 The refund itself, and the withdrawal function of the online interface (LB-SK-CONSUMER-20A), belong to R02 and the site.
 
@@ -112,7 +112,18 @@ The status is derived from the newest provider state (by kernel `revision`), the
 
 `trialing` is reserved: the kernel does not report trials yet.
 
-The grace window (`grace_days`, 7 by default) is counted from the first failed attempt. When it runs out, the tick ends access and asks the provider once to end the subscription. If a newer paid state arrives later, the subscription comes back.
+The grace window (`grace_days`, 7 by default) is counted from the first failed attempt. A failed invoice of a subscription that is not linked yet is held in `afsub_failures` and applied when the subscription is linked, so the window still opens at that attempt. When the window runs out, the tick ends access and asks the provider once to end the subscription. If a newer paid state arrives before the provider took the cancel, the subscription comes back.
+
+**Grace-end cancel and recoveries.** No database lock is held over a provider call, so the cancel is protected in three steps:
+
+1. **Claim.** Under the subscription's locks, the tick writes a claim (`grace_cancel_claim`, `grace_cancel_claimed_at`). A recovery applied while the claim stands (a paid period, or the provider reporting the subscription active) is still recorded, and it marks the claim `superseded`.
+2. **Re-read.** Right before the cancel, the tick reads the subscription from the provider. If it is no longer past due, nothing is sent and the claim is dropped.
+3. **Remediation.** A recovery can still land during the provider round trip, between the read and the cancel. If the provider took a cancel whose claim was superseded, or a payment arrives later for a subscription the grace-end cancel ended (paid at or after its `grace_until`), the money is not kept silently:
+   - the period gets `refund_status = refund_due`, with `refund_reason` `recovered_after_grace_cancel` or `paid_after_grace_cancel`;
+   - such a period pays for no access and grants no allowance, so access stays ended;
+   - the string event `afsub.RecoveredAfterGraceCancel` is fired once per period, with metadata only: `period_id`, `subscription_id`, `environment`, `reason`, `grace_until` and `at`.
+
+R02, the refund execution, consumes `refund_due`; until it exists the flag stays, and the tick counts it (`refund_due`) and logs a warning. An allowance already granted for a recovery that is later overtaken is not revoked (`AllowanceRevoked` is only proposed).
 
 How events are handled:
 
@@ -178,11 +189,12 @@ If the policy hides members the consumer needs, it fails permanently with `MINIM
 `php artisan afsub:tick` runs every minute through the aFina schedule. Each step is bounded and safe to repeat. The tick never charges. It:
 
 - lets deadlines pass;
-- ends subscriptions whose grace window ran out, and asks the provider to cancel them. It re-reads each one under its lock before the call and again before recording the answer, so a subscription that recovered meanwhile is skipped;
+- ends subscriptions whose grace window ran out, and asks the provider to cancel them: claimed under the lock, re-read at the provider, then canceled (see *Grace-end cancel and recoveries*);
 - reads back scheduled changes that are still shown after their time;
 - settles waiting periods;
 - re-applies allocations that the kernel still holds;
 - retries due `aFinaSubscriptions.ConsentRecorded` confirmations and counts those still undelivered (`unannounced`);
+- sends pending `afsub.RecoveredAfterGraceCancel` alerts and counts the periods waiting for a refund (`refund_due`);
 - purges consent evidence past its retention.
 
 ## Tests
