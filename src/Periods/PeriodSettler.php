@@ -97,9 +97,9 @@ final class PeriodSettler
      * a period from that end on arrived and was not accepted, and the plan of the latest accepted period counted.
      *
      * Coverage is contiguous: accepted periods that touch or overlap form a run, and only the run of the provider's
-     * current period counts (else the latest run that ended before it; else the first run while no current period is
-     * known). It ends at the first gap, so an accepted period after one that was not accepted pays for nothing until
-     * the provider's current period reaches it. A period without an end covers the provider's current period.
+     * current period counts (see currentRun(); the first run while no current period is known). It ends at the first
+     * gap, so an accepted period after one that was not accepted pays for nothing until the provider's current period
+     * reaches it. A period without an end covers the provider's current period.
      *
      * @return array{0: bool, 1: ?string, 2: bool, 3: ?string}
      */
@@ -131,7 +131,13 @@ final class PeriodSettler
             }
         }
 
-        $run = $this->currentRun($runs, $subscription->current_period_start === null ? null : (string) $subscription->current_period_start);
+        $run = $this->currentRun($runs, $subscription->current_period_start === null ? null : (string) $subscription->current_period_start,
+            $subscription->current_period_end === null ? null : (string) $subscription->current_period_end);
+
+        if ($run === null) {
+            return [false, null, false, null]; // accepted periods only after the current one, which nothing paid for
+        }
+
         $until = $run['end'];
         $refused = $until !== null && $periods->contains(static fn ($p) => $p->status === self::ATTENTION && strcmp($start($p), $until) >= 0);
 
@@ -139,16 +145,21 @@ final class PeriodSettler
     }
 
     /**
+     * The run that pays for the provider's current period [$current, $currentEnd): the one holding its start, else
+     * the latest that ended before it, else the first that starts within it (a period without a start starts when
+     * it was paid). None when every run starts after the current period.
+     *
      * @param non-empty-list<array{start: string, end: ?string, latest: object}> $runs in order of start
-     * @return array{start: string, end: ?string, latest: object}
+     * @return array{start: string, end: ?string, latest: object}|null
      */
-    private function currentRun(array $runs, ?string $current): array
+    private function currentRun(array $runs, ?string $current, ?string $currentEnd): ?array
     {
         if ($current === null) {
             return $runs[0];
         }
 
         $before = null;
+        $within = null;
 
         foreach ($runs as $run) {
             if (strcmp($run['start'], $current) <= 0 && ($run['end'] === null || strcmp($current, $run['end']) < 0)) {
@@ -158,9 +169,13 @@ final class PeriodSettler
             if ($run['end'] !== null && strcmp($run['end'], $current) <= 0) {
                 $before = $run;
             }
+
+            if ($within === null && $currentEnd !== null && strcmp($run['start'], $current) > 0 && strcmp($run['start'], $currentEnd) < 0) {
+                $within = $run;
+            }
         }
 
-        return $before ?? $runs[0];
+        return $before ?? $within;
     }
 
     /** @return list<object> unlinked periods of a provider subscription, locked */

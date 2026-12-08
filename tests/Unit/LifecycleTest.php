@@ -581,3 +581,25 @@ it('records no grace-end cancel when the subscription recovered while the provid
         ->and(array_column(afsubMock()->subscriptionCalls, 'method'))->toContain('cancel')
         ->and(afsubRow($uuid))->toMatchObject(['status' => 'active', 'cancel_requested_at' => null, 'attention' => null]);
 });
+
+it('gives no access from an accepted later period while the current period was not accepted', function () {
+    $uuid = afsubCheckout();
+    afsubWebhook('evt_sub_1', 'subscription.updated', afsubState($uuid));
+    afsubWebhook('evt_in_1', 'invoice.paid', afsubInvoice('in_1', $uuid, ['currency' => 'USD']));
+    afsubWebhook('evt_in_2', 'invoice.paid', afsubInvoice('in_2', $uuid, ['billing_reason' => 'cycle', 'period_start' => AFSUB_PERIOD_END,
+        'period_end' => '2027-02-06T09:59:00.000Z', 'occurred_at' => '2026-12-06T09:59:40.000Z']));
+    afsubDeliver();
+    $unpaid = afsubRow($uuid);
+    $level = afsubMember()?->level;
+
+    afsubAt('2027-01-06 10:00:00');
+    afsubWebhook('evt_sub_2', 'subscription.updated', afsubState($uuid, ['period_start' => AFSUB_PERIOD_END, 'period_end' => '2027-02-06T09:59:00.000Z',
+        'occurred_at' => '2027-01-06T09:59:10.000Z']));
+    afsubDeliver();
+
+    expect(DB::table('afsub_periods')->orderBy('id')->pluck('status')->all())->toBe(['attention', 'allocated'])
+        ->and($unpaid)->toMatchObject(['status' => 'incomplete', 'covered_until' => null])
+        ->and($level)->toBeNull()
+        ->and(afsubRow($uuid))->toMatchObject(['status' => 'active', 'covered_until' => '2027-02-06T09:59:00.000Z'])
+        ->and(afsubMember()->level)->toBe('silver');
+});
