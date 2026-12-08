@@ -98,3 +98,55 @@ it('runs a tick that has nothing to do without calling the provider', function (
     expect($app->make(Ticker::class)->run())->toBe(['expired' => 0, 'cancel_requested' => 0, 'reconciled' => 0, 'settled' => 0, 'reallocated' => 0])
         ->and(afsubMock()->subscriptionCalls)->toHaveCount($calls);
 });
+
+it('fans its own events out by environment: a test payment never reaches a live consumer', function () {
+    $app = afsubBoot();
+    $registry = $app->make(SubscriptionRegistry::class);
+    $listeners = [];
+
+    foreach (['test', 'live'] as $environment) {
+        $listeners[$environment] = new class ($environment) implements Elcreator\aFina\Delivery\EventSubscriberInterface {
+            /** @var list<string> */
+            public array $seen = [];
+
+            public function __construct(private string $environment)
+            {
+            }
+
+            public function id(): string
+            {
+                return 'listener/' . $this->environment;
+            }
+
+            public function eventTypes(): array
+            {
+                return [MembershipContract::TYPE, Elcreator\aFinaSubscriptions\Events\AllowanceContract::TYPE];
+            }
+
+            public function handle(Elcreator\aFina\Events\IntegrationEvent $event): Elcreator\aFina\Delivery\DeliveryOutcome
+            {
+                $this->seen[] = $event->event_type;
+
+                return Elcreator\aFina\Delivery\DeliveryOutcome::succeeded();
+            }
+        };
+        $registry->register($listeners[$environment], '', $environment);
+    }
+
+    afsubActive();
+    afsubDeliver();
+
+    expect($listeners['test']->seen)->toEqualCanonicalizing([MembershipContract::TYPE, Elcreator\aFinaSubscriptions\Events\AllowanceContract::TYPE])
+        ->and($listeners['live']->seen)->toBe([]);
+});
+
+it('ignores a failed attempt older than the last payment', function () {
+    afsubBoot();
+    $uuid = afsubActive();
+    afsubWebhook('evt_fail_old', 'invoice.payment_failed', ['payment_id' => 'pi_in_0', 'invoice_id' => 'in_0', 'subscription_id' => 'sub_1', 'attempt' => 1,
+        'failure_code' => 'card_declined', 'occurred_at' => '2026-12-06T09:59:10.000Z']);
+    afsubDeliver();
+
+    expect(afsubRow($uuid))->toMatchObject(['failing_since' => null, 'status' => 'active'])
+        ->and(collect(afsubDeliveries())->firstWhere(0, 'SubscriptionInvoiceFailed')[1])->toBe('succeeded');
+});
