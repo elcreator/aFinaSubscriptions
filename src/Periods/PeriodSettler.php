@@ -238,7 +238,11 @@ final class PeriodSettler
             /** @var OrderRef $ref */
             $changes += ['status' => self::ALLOCATED, 'order_source' => $ref->source, 'order_type' => $ref->type, 'order_id' => $ref->id,
                 'allocation' => $allocation->status];
-            $this->consents->linkOrder((int) $subscription->id, $ref->source, $ref->id);
+
+            // The consent belongs to the initial period's order, whichever invoice arrives first.
+            if ($period->billing_reason === 'create') {
+                $this->consents->linkOrder((int) $subscription->id, $ref->source, $ref->id);
+            }
         }
 
         $period = $this->write($period, $changes);

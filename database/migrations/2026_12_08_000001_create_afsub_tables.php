@@ -84,6 +84,7 @@ return new class extends Migration
                 $table->timestamps();
                 $table->unique(['connection_id', 'invoice_ref']);
                 $table->index(['status', 'id']);
+                $table->index(['allocation', 'updated_at']);
                 $table->index('subscription_id');
             });
         }

@@ -9,6 +9,7 @@ use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Ticker;
 use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
 use Illuminate\Container\Container;
+use Illuminate\Support\Facades\DB;
 
 const AFSUB_LIVE = 'afinasubscriptions/live/subscriptions.v1';
 const AFSUB_TEST = 'afinasubscriptions/test/subscriptions.v1';
@@ -89,6 +90,40 @@ it('gives a member the highest level of their subscriptions and counts revisions
         ->and($events)->toBe([[1, 'silver', 'subscribed'], [2, null, 'ended'], [3, 'gold', 'subscribed']])
         ->and(afsubMember())->toMatchObject(['level' => 'gold', 'revision' => 3])
         ->and(collect(afsubEvents(MembershipContract::TYPE))->pluck('source_entity_id')->unique()->all())->toBe(['test:42']);
+});
+
+it('re-applies its own reserved allocations however many unrelated invoices the kernel holds, one that stays reserved last', function () {
+    $app = afsubBoot();
+    // Held by the kernel for a subscription the package does not know: they fill the first page of held().
+    afsubWebhook('evt_in_x1', 'invoice.paid', afsubInvoice('in_x1', null, ['subscription_id' => 'sub_9']));
+    afsubWebhook('evt_in_x2', 'invoice.paid', afsubInvoice('in_x2', null, ['subscription_id' => 'sub_9']));
+    afsubDeliver();
+    $row = afsubRow(afsubCheckout());
+    afsubWebhook('evt_in_1', 'invoice.paid', afsubInvoice('in_1', null));
+    afsubDeliver();
+    // Its order was reserved before the payment arrived: the kernel still holds the payment's PaymentCaptured.
+    DB::table('afsub_periods')->where('invoice_ref', 'in_1')->update(['subscription_id' => $row->id, 'plan_code' => 'silver-monthly', 'status' => 'allocated',
+        'order_source' => 'subscriptions', 'order_type' => 'subscription_period', 'order_id' => 'period_1', 'allocation' => 'reserved']);
+    $period = DB::table('afsub_periods')->where('invoice_ref', 'in_1')->first();
+    $paymentId = DB::table('afina_subscription_invoices')->where('invoice_ref', 'in_1')->value('payment_id');
+    // One whose payment never comes stays reserved; tried first, it must not block the other.
+    DB::table('afsub_periods')->insert(['uuid' => (string) Illuminate\Support\Str::uuid(), 'environment' => 'test', 'connection_id' => $period->connection_id,
+        'invoice_ref' => 'in_never', 'subscription_ref' => 'sub_1', 'subscription_id' => $period->subscription_id, 'billing_reason' => 'cycle',
+        'period_start' => AFSUB_PERIOD_END, 'period_end' => '2027-02-06T09:59:00.000Z', 'plan_code' => 'silver-monthly', 'amount_minor' => 690,
+        'currency' => 'EUR', 'payment_id' => 'pi_never', 'paid_at' => AFSUB_PERIOD_END, 'status' => 'allocated', 'order_source' => 'subscriptions',
+        'order_type' => 'subscription_period', 'order_id' => 'never', 'allocation' => 'reserved', 'event_id' => (string) Illuminate\Support\Str::uuid(),
+        'created_at' => '2026-12-01 00:00:00', 'updated_at' => '2026-12-01 00:00:00']);
+    $firstHeld = array_column($app->make(Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices::class)->held(2), 'invoice_ref');
+    afsubAt('2026-12-07 10:00:00');
+    $ticker = $app->make(Ticker::class);
+
+    $runs = [$ticker->run(1)['reallocated'], $ticker->run(1)['reallocated'], $ticker->run(1)['reallocated']];
+
+    expect($firstHeld)->toBe(['in_x1', 'in_x2'])
+        ->and($runs)->toBe([0, 1, 0])
+        ->and(DB::table('afsub_periods')->where('id', $period->id)->value('allocation'))->toBe('applied')
+        ->and(DB::table('afina_payments')->where('id', $paymentId)->value('order_local_id'))->toBe($period->order_id)
+        ->and(DB::table('afsub_periods')->where('invoice_ref', 'in_never')->value('allocation'))->toBe('reserved');
 });
 
 it('runs a tick that has nothing to do without calling the provider', function () {

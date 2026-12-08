@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
+use Elcreator\aFina\Finance\Subscriptions\InvoiceAllocation;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
@@ -21,7 +22,7 @@ use Psr\Log\LoggerInterface;
  * The scheduled pass (`afsub:tick`, every minute). It never charges and never ends billing: it lets deadlines pass
  * (a grace window that ran out ends access only; the provider's own dunning ends the subscription), reads back a
  * scheduled price change still shown after its time, settles periods that waited for their subscription, re-applies allocations
- * the kernel still holds, hands due consent confirmations to listeners (counting those still undelivered) and purges
+ * the kernel only reserved, hands due consent confirmations to listeners (counting those still undelivered) and purges
  * consent evidence past its retention. Each step is bounded and safe to repeat.
  */
 final class Ticker
@@ -113,27 +114,33 @@ final class Ticker
         return $count;
     }
 
-    /** An allocation the kernel still holds (e.g. reserved while the payment arrived): allocate() again repairs it. */
+    /**
+     * An allocation the kernel only reserved (the payment was not there yet): allocate() again applies it once the
+     * payment is. Pages through the package's own periods, least recently tried first, because the kernel's held()
+     * has neither a cursor nor a filter: unrelated held invoices could fill every page of it.
+     */
     private function reallocate(int $limit): int
     {
         $count = 0;
         $invoices = ($this->invoices)();
+        $periods = DB::table(PeriodSettler::TABLE)->where('status', PeriodSettler::ALLOCATED)->where('allocation', InvoiceAllocation::RESERVED)
+            ->orderBy('updated_at')->orderBy('id')->limit($limit)->get();
 
-        foreach ($invoices->held($limit) as $held) {
-            $period = DB::table(PeriodSettler::TABLE)->where('connection_id', $held['connection_id'])->where('invoice_ref', $held['invoice_ref'])
-                ->where('status', PeriodSettler::ALLOCATED)->first();
-
-            if ($period === null) {
-                continue;
-            }
+        foreach ($periods as $period) {
+            $changes = ['updated_at' => Carbon::now()];
 
             try {
-                $invoices->allocate((string) $period->connection_id, (string) $period->invoice_ref, (string) $period->order_source,
+                $allocation = $invoices->allocate((string) $period->connection_id, (string) $period->invoice_ref, (string) $period->order_source,
                     (string) $period->order_type, (string) $period->order_id);
-                $count++;
+                // Without a payment it is still only reserved, also when the kernel answers duplicate.
+                $changes['allocation'] = $allocation->paymentId === null ? InvoiceAllocation::RESERVED : $allocation->status;
+                $count += $allocation->status === InvoiceAllocation::APPLIED ? 1 : 0;
             } catch (\Throwable $e) {
                 $this->warn('reallocate', $e);
             }
+
+            // Tried: to the back of the queue, so one that stays reserved never blocks the others.
+            DB::table(PeriodSettler::TABLE)->where('id', $period->id)->update($changes);
         }
 
         return $count;

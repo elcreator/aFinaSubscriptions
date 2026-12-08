@@ -72,7 +72,7 @@ A checkout needs a `WithdrawalConsent` (LB-SK-CONSUMER-17-10) that is:
 - for the `text_version` currently configured;
 - given at a plausible time: not more than 5 minutes in the future, and not older than 24 hours.
 
-The package stores the mode, the consent time, the text version, the withdrawal period and the plan with the subscription. The consent is linked to the order of the first paid period.
+The package stores the mode, the consent time, the text version, the withdrawal period and the plan with the subscription. The consent is linked to the order of the initial (`create`) period, also when a renewal is settled before it.
 
 **Window and amount.** `Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow` answers two questions:
 
@@ -113,6 +113,8 @@ The status is derived from the newest provider state (by kernel `revision`), the
 `trialing` is reserved: the kernel does not report trials yet.
 
 The grace window (`grace_days`, 7 by default) is counted from the first failed attempt. A failed invoice of a subscription that is not linked yet is held in `afsub_failures` and applied with the subscription's first provider state, so the window still opens at that attempt. When that state is active, the held failures observed up to that state are dropped, because that recovery ended them; later ones open the next window.
+
+Known limit: a subscription keeps only its earliest open failure (`failing_since`). If a failure from before an active state and one from after it both reach an already linked subscription before that active state does, the active state clears both, and a later past_due starts the window at its own observation instead of at the later failure.
 
 **Only the provider ends billing.** The package never asks the provider to cancel a subscription because a payment failed.
 - When the grace window runs out, the tick ends **access** locally: the status becomes `ended`, the level is removed (`grace_expired`) and no further allowance is granted. The provider is not called.
@@ -191,7 +193,7 @@ If the policy hides members the consumer needs, it fails permanently with `MINIM
 - ends access for subscriptions whose grace window ran out, without calling the provider (only the provider's dunning ends billing);
 - reads back scheduled changes that are still shown after their time;
 - settles waiting periods;
-- re-applies allocations that the kernel still holds;
+- re-applies allocations that the kernel only reserved, from the package's own periods, least recently tried first (the kernel's `held()` has no cursor, so unrelated held invoices could fill its page);
 - retries due `aFinaSubscriptions.ConsentRecorded` confirmations and counts those still undelivered (`unannounced`);
 - purges consent evidence past its retention.
 
