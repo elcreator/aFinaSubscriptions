@@ -7,15 +7,6 @@ beforeEach(function () {
     $this->app = afsubBoot();
 });
 
-function afsubRefusal(callable $call): string
-{
-    $e = afsubCaught($call);
-
-    expect($e)->toBeInstanceOf(SubscriptionRefused::class);
-
-    return $e->refusal;
-}
-
 it('stores the withdrawal waiver with the checkout and links it to the order of the first period', function () {
     $uuid = afsubActive();
     $row = afsubRow($uuid);

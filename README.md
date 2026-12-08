@@ -53,17 +53,43 @@ Use `Elcreator\aFinaSubscriptions\Subscriptions\Subscriptions` from the containe
 
 A refusal throws `SubscriptionRefused`. Its `refusal` code is stable and safe to show, and `messageKey()` gives the matching `lang/en` message. Every mutation goes through the kernel's idempotent operation runner, keyed by subscription, revision and target, so a double click charges once.
 
-### Withdrawal consent
+### Withdrawal
 
-For digital content, the customer agrees to immediate access and so waives the right of withdrawal. A checkout needs a `WithdrawalConsent` that is:
+The legal basis of every rule here is in [docs/legal-basis.md](docs/legal-basis.md). Defaults the owner still has to confirm are listed there as owner questions.
+
+`withdrawal.subscription_mode` chooses the rules a subscription follows:
+
+- **`service` (default).** A membership is treated as a digital service (LB-CJEU-C-234-25, LB-EU-COM-2021-GUIDANCE).
+  - The checkout box (lang `withdrawal_text_service`) asks for access to start at once.
+  - The consumer may still withdraw within `withdrawal.period_days` of concluding the contract. They then pay for the part already provided (LB-EU-CRD-14-3, LB-SK-CONSUMER-21-5) and lose the right only after full performance (LB-EU-CRD-16-A, LB-SK-CONSUMER-19-1-A).
+- **`content`.** The box (lang `withdrawal_text_content`) waives the right once access starts (LB-EU-CRD-16-M, LB-SK-CONSUMER-19-1-M). Use it only for offers of stable, specified content.
+
+One-off packs are digital content and keep the content waiver. They are sold by aPaywall, not by this package.
+
+A checkout needs a `WithdrawalConsent` (LB-SK-CONSUMER-17-10) that is:
 
 - accepted;
 - for the `text_version` currently configured;
 - given at a plausible time: not more than 5 minutes in the future, and not older than 24 hours.
 
-The package stores the consent time, the text version, the withdrawal period (`withdrawal.period_days`) and the plan with the subscription. The consent is linked to the order of the first paid period.
+The package stores the mode, the consent time, the text version, the withdrawal period and the plan with the subscription. The consent is linked to the order of the first paid period.
 
-The legal basis of the withdrawal period, the waiver and the VAT example is in [docs/legal-basis.md](docs/legal-basis.md) (LB-EU-CRD-9-1, LB-EU-CRD-16-M, LB-SK-CONSUMER-20-1, LB-SK-CONSUMER-19-1-M, LB-SK-VAT-27-1). Some entries are still unverified, and it is an open question whether the digital-content waiver applies to a subscription service at all.
+**Window and amount.** `Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow` answers two questions:
+
+- `state($subscriptionId)`: whether the window is open. It runs from the conclusion of the contract, that is the first paid period. Renewals and plan changes open no new window (LB-CJEU-C-565-22). In `content` mode it is never open.
+- `proRata($subscriptionId, $withdrawnAt)`: what the consumer owes for the first period, pro rata temporis (LB-CJEU-C-641-19), and what to refund.
+
+The refund itself, and the withdrawal function of the online interface (LB-SK-CONSUMER-20A), belong to R02 and the site.
+
+**Confirmation.** The consumer must get a confirmation on a durable medium no later than the start of access (LB-SK-CONSUMER-17-12-B).
+
+- When the first period is accepted, the package fires the string event `aFinaSubscriptions.ConsentRecorded`, once, after the commit (or from the tick).
+- The event carries `Consents::confirmation()`: subscription id, environment, user id, plan, mode, `text_key` with `text_replace`, `text_version`, `accepted_at`, `period_days` and the order.
+- A mail sender, such as the shop's order mail or the site, listens to it. Who sends the confirmation is an owner question.
+
+**Retention.** Consent evidence holds only the minimal data (LB-EU-GDPR-5-1-CE). It is purged by the tick `withdrawal.retention_years` (3) years after the subscription ended, or after the consent of a checkout that was never concluded (LB-SK-CIVIL-101).
+
+Orders are the shop's accounting documents and the shop keeps them (LB-SK-ACCOUNTING-35-3-C).
 
 ## States
 
@@ -151,7 +177,9 @@ If the policy hides members the consumer needs, it fails permanently with `MINIM
 - ends subscriptions whose grace window ran out;
 - reads back scheduled changes that are still shown after their time;
 - settles waiting periods;
-- re-applies allocations that the kernel still holds.
+- re-applies allocations that the kernel still holds;
+- fires `aFinaSubscriptions.ConsentRecorded` for consents not announced yet;
+- purges consent evidence past its retention.
 
 ## Tests
 

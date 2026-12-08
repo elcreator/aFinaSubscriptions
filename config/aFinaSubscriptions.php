@@ -50,13 +50,24 @@ return [
         'ttl_minutes' => 1440,
     ],
 
-    // Right of withdrawal for digital content: the customer agrees to immediate access and loses the right to
-    // withdraw. Raise text_version whenever the text changes; a checkout with another version is refused.
-    // Legal basis (docs/legal-basis.md): period_days LB-EU-CRD-9-1, LB-SK-CONSUMER-20-1; the waiver
-    // LB-EU-CRD-16-M, LB-SK-CONSUMER-19-1-M.
+    // Right of withdrawal (legal basis in docs/legal-basis.md). The checkout box (lang withdrawal_text_<mode>) is
+    // required. Raise text_version whenever the text changes; a checkout with another version is refused.
     'withdrawal' => [
+        // service (default): a subscription is a digital service (LB-EU-DCD-2, LB-CJEU-C-234-25; in doubt the
+        // service rules apply, LB-EU-COM-2021-GUIDANCE). The box requests access at once; the consumer may still
+        // withdraw within period_days of the contract and pays for the part provided (LB-EU-CRD-14-3,
+        // LB-SK-CONSUMER-21-5, LB-SK-CONSUMER-17-10), losing the right only after full performance
+        // (LB-EU-CRD-16-A, LB-SK-CONSUMER-19-1-A). Renewals open no new window (LB-CJEU-C-565-22).
+        // content: the box waives the right once access starts (LB-EU-CRD-16-M, LB-SK-CONSUMER-19-1-M); for
+        // offers of stable, specified content only.
+        'subscription_mode' => 'service',
+        // LB-EU-CRD-9-1, LB-SK-CONSUMER-20-1
         'period_days' => 14,
         'text_version' => '1',
+        // Years consent evidence is kept after the subscription ended, then purged by afsub:tick: the general
+        // limitation period (LB-SK-CIVIL-101), minimal data (LB-EU-GDPR-5-1-CE). Accounting documents are the
+        // shop's orders, kept by the shop (LB-SK-ACCOUNTING-35-3-C).
+        'retention_years' => 3,
     ],
 
     // Tax of the period orders: the rate in basis points (2300 = 23 %, SK basic rate: LB-SK-VAT-27-1), null for

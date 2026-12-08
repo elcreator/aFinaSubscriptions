@@ -138,11 +138,15 @@ return new class extends Migration
                 $table->string('environment', 8);
                 $table->string('local_user_id', 20);
                 $table->string('plan_code', 64);
+                // service or content: which withdrawal rules the consent was given under.
+                $table->string('mode', 8);
                 $table->string('text_version', 32);
                 $table->unsignedSmallInteger('period_days');
                 $table->string('accepted_at', 24);
                 $table->string('order_source', 64)->nullable();
                 $table->string('order_id', 64)->nullable();
+                // When the confirmation data was handed to listeners (ConsentRecorded).
+                $table->string('announced_at', 24)->nullable();
                 $table->timestamps();
             });
         }

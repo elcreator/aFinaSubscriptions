@@ -31,4 +31,8 @@ return [
 
     'remedy_minimisation' => 'Remove the minimisation policy configured for this consumer id, or allow every member of SubscriptionContract::MINIMISATION, then redeliver.',
     'remedy_config' => 'Fix the levels and plans in the aFinaSubscriptions config (every problem is in the error), then redeliver.',
+
+    // The checkout box per withdrawal mode (config withdrawal.subscription_mode); :days is withdrawal.period_days.
+    'withdrawal_text_service' => 'I ask for access to start right away. I know I can still withdraw within :days days of concluding the contract and will then pay for the part already provided, and that I lose the right of withdrawal once the service has been fully provided.',
+    'withdrawal_text_content' => 'I ask for the digital content to be supplied right away and I acknowledge that I thereby lose my right of withdrawal.',
 ];

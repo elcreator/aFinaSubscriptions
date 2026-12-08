@@ -129,7 +129,7 @@ final class Subscriptions
                 'updated_at' => Carbon::now(),
             ]);
             $row = $this->store->find($id);
-            $this->consents->record($row, $consent, $this->settings->withdrawalDays);
+            $this->consents->record($row, $consent, $this->settings->withdrawalDays, $this->settings->subscriptionMode);
             $this->checkouts->start($checkout, $id, $plan->code, Time::addMinutes($now, $this->settings->checkoutTtlMinutes));
 
             return $row;

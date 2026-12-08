@@ -25,6 +25,22 @@ final class Time
         return Timestamp::format($parsed->modify(($days >= 0 ? '+' : '') . $days . ' days'));
     }
 
+    public static function addYears(string $time, int $years): string
+    {
+        $parsed = Timestamp::parse($time) ?? throw new \InvalidArgumentException('Not an RFC 3339 UTC time with milliseconds.');
+
+        return Timestamp::format($parsed->modify(($years >= 0 ? '+' : '') . $years . ' years'));
+    }
+
+    /** Whole seconds from $from to $to (negative when $to is earlier). */
+    public static function seconds(string $from, string $to): int
+    {
+        $a = Timestamp::parse($from) ?? throw new \InvalidArgumentException('Not an RFC 3339 UTC time with milliseconds.');
+        $b = Timestamp::parse($to) ?? throw new \InvalidArgumentException('Not an RFC 3339 UTC time with milliseconds.');
+
+        return $b->getTimestamp() - $a->getTimestamp();
+    }
+
     public static function addMinutes(string $time, int $minutes): string
     {
         $parsed = Timestamp::parse($time) ?? throw new \InvalidArgumentException('Not an RFC 3339 UTC time with milliseconds.');

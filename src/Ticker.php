@@ -16,14 +16,15 @@ use Elcreator\aFinaSubscriptions\Subscriptions\StateApplier;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Time;
+use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
 use Illuminate\Support\Facades\DB;
 use Psr\Log\LoggerInterface;
 
 /**
  * The scheduled pass (`afsub:tick`, every minute). It never charges: it lets deadlines pass (grace window, end of a
  * canceled period), asks the provider once to end a subscription whose grace ran out, reads back a scheduled price
- * change still shown after its time, settles periods that waited for their subscription and re-applies allocations
- * the kernel still holds. Each step is bounded and safe to repeat.
+ * change still shown after its time, settles periods that waited for their subscription, re-applies allocations
+ * the kernel still holds, hands consent confirmations to listeners and purges consent evidence past its retention. Each step is bounded and safe to repeat.
  */
 final class Ticker
 {
@@ -42,6 +43,7 @@ final class Ticker
         private \Closure $recurring,
         private \Closure $connections,
         private \Closure $invoices,
+        private Consents $consents,
         private ?LoggerInterface $logger = null,
     ) {
     }
@@ -57,6 +59,9 @@ final class Ticker
             'reconciled' => $this->reconcile($now, $limit),
             'settled' => $this->settleWaiting($limit),
             'reallocated' => $this->reallocate($limit),
+            'announced' => $this->consents->announce(null, $limit),
+            // Consent evidence is kept for the limitation period after the subscription ended (LB-SK-CIVIL-101, LB-EU-GDPR-5-1-CE).
+            'purged' => $this->consents->purge(Time::addYears($now, -$this->settings->retentionYears), $limit),
         ];
     }
 

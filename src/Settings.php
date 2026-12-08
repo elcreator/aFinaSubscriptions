@@ -8,6 +8,8 @@ final readonly class Settings
     public const WRITERS = ['auto', 'scommerce', 'records'];
     /** paid: a new level only once its invoice is settled; immediate: as soon as the provider reports the new price. */
     public const GRANT_ON = ['paid', 'immediate'];
+    /** Withdrawal rules of a subscription: service (default, LB-CJEU-C-234-25) or content (a waiver, LB-EU-CRD-16-M). */
+    public const MODES = ['service', 'content'];
 
     /** @param array<string, ?string> $connections connection id per environment */
     public function __construct(
@@ -26,6 +28,8 @@ final readonly class Settings
         public string $grantOn = 'paid',
         public int $renewalWaitHours = 24,
         public int $checkoutTtlMinutes = 1440,
+        public string $subscriptionMode = 'service',
+        public int $retentionYears = 3, // LB-SK-CIVIL-101
     ) {
     }
 
@@ -64,6 +68,9 @@ final readonly class Settings
             grantOn: $grantOn === 'immediate' ? 'immediate' : 'paid',
             renewalWaitHours: $int($config['renewal_wait_hours'] ?? null, 24, 0, 168),
             checkoutTtlMinutes: $int($config['checkout']['ttl_minutes'] ?? null, 1440, 5, 10080),
+            // Anything but `content` keeps the service rules, which keep the consumer's right (LB-EU-COM-2021-GUIDANCE).
+            subscriptionMode: ($config['withdrawal']['subscription_mode'] ?? 'service') === 'content' ? 'content' : 'service',
+            retentionYears: $int($config['withdrawal']['retention_years'] ?? null, 3, 1, 10),
         );
     }
 

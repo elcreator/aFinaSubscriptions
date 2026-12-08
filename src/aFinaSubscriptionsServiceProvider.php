@@ -27,6 +27,7 @@ use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Outbox;
 use Elcreator\aFinaSubscriptions\Support\SystemClock;
 use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
+use Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow;
 use EvolutionCMS\ServiceProvider;
 use Illuminate\Contracts\Container\Container;
 use Psr\Log\LoggerInterface;
@@ -58,6 +59,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
 
         $this->app->singleton(SubscriptionStore::class);
         $this->app->singleton(Consents::class);
+        $this->app->singleton(WithdrawalWindow::class);
         $this->app->singleton(Members::class);
         $this->app->singleton(Checkouts::class);
 
@@ -71,7 +73,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
 
             return new StateApplier($app->make(PriceRefs::class), $app->make(SubscriptionStore::class), $app->make(Members::class),
                 $app->make(PeriodSettler::class), $app->make(Settings::class), $app->make(Clock::class), $app->make(PlanCatalog::class),
-                $app->make(Checkouts::class));
+                $app->make(Checkouts::class), $app->make(Consents::class));
         });
         $this->app->singleton(Subscriptions::class, static fn ($app) => new Subscriptions(
             $app->make(PlanCatalog::class),
@@ -93,6 +95,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             static fn () => $app->make(RecurringPayments::class),
             static fn () => $app->make(ConnectionRepository::class),
             static fn () => $app->make(SubscriptionInvoices::class),
+            $app->make(Consents::class),
             $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null,
         ));
 

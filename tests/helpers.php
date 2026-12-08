@@ -309,6 +309,16 @@ function afsubCaught(callable $call): Throwable
     throw new RuntimeException('Expected an exception.');
 }
 
+/** The refusal code of a command that must be refused. */
+function afsubRefusal(callable $call): string
+{
+    $e = afsubCaught($call);
+
+    expect($e)->toBeInstanceOf(\Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionRefused::class);
+
+    return $e->refusal;
+}
+
 function afsubRemoveTree(string $path): void
 {
     if (!is_dir($path)) {

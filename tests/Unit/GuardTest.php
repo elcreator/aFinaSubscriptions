@@ -103,21 +103,23 @@ it('keeps the version in the provider, composer metadata and the change log in s
         ->and(file_get_contents(afsubPath('CHANGELOG.md')))->toContain('## ' . $provider::VERSION);
 });
 
-it('documents every legal basis it references, and references the legal constants it uses', function () {
+it('documents every legal basis it references, and references every entry it documents', function () {
     $doc = file_get_contents(afsubPath('docs/legal-basis.md'));
-    preg_match_all('/^## (LB-[A-Z0-9-]+):/m', $doc, $entries);
-    $code = implode("\n", [...array_values(afsubSources()), file_get_contents(afsubPath('config/aFinaSubscriptions.php')), file_get_contents(afsubPath('README.md'))]);
+    preg_match_all('/^### (LB-[A-Z0-9-]+):/m', $doc, $entries);
+    $code = implode(PHP_EOL, [...array_values(afsubSources()), file_get_contents(afsubPath('config/aFinaSubscriptions.php')),
+        file_get_contents(afsubPath('lang/en/global.php')), file_get_contents(afsubPath('README.md'))]);
     preg_match_all('/LB-[A-Z0-9]+(?:-[A-Z0-9]+)*/', $code, $used);
+    $used = array_values(array_unique($used[0]));
 
-    expect($entries[1])->toEqualCanonicalizing(['LB-EU-CRD-9-1', 'LB-EU-CRD-16-M', 'LB-SK-CONSUMER-20-1', 'LB-SK-CONSUMER-19-1-M', 'LB-SK-VAT-27-1'])
-        ->and(array_diff(array_unique($used[0]), $entries[1]))->toBe([])
-        ->and(array_diff($entries[1], array_unique($used[0])))->toBe([])
-        ->and(preg_match("/'period_days' => 14,/", file_get_contents(afsubPath('config/aFinaSubscriptions.php'))))->toBe(1)
-        ->and(file_get_contents(afsubPath('config/aFinaSubscriptions.php')))->toContain('LB-SK-CONSUMER-20-1');
+    expect($entries[1])->toContain('LB-EU-CRD-9-1', 'LB-SK-CONSUMER-20-1', 'LB-EU-CRD-16-M', 'LB-SK-CONSUMER-19-1-M', 'LB-EU-CRD-14-3', 'LB-SK-CONSUMER-21-5',
+        'LB-CJEU-C-565-22', 'LB-CJEU-C-641-19', 'LB-SK-CONSUMER-17-12-B', 'LB-SK-CIVIL-101', 'LB-SK-VAT-27-1')
+        ->and(count($entries[1]))->toBe(count(array_unique($entries[1])))
+        ->and(array_values(array_diff($used, $entries[1])))->toBe([])
+        ->and(array_values(array_diff($entries[1], $used)))->toBe([]);
 
-    foreach (preg_split('/^## /m', $doc) as $section) {
+    foreach (preg_split('/^### /m', $doc) as $section) {
         if (str_starts_with($section, 'LB-')) {
-            foreach (['**Status:**', '**Jurisdiction:**', '**Act:**', '**Provision:**', '**Checked:**', '**Source:**', '**Used in:**'] as $field) {
+            foreach (['**Status:**', '**Jurisdiction:**', '**Act:**', '**Checked:**', '**Source', '**Used in:**'] as $field) {
                 expect($section)->toContain($field);
             }
         }

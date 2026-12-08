@@ -13,6 +13,7 @@ use Elcreator\aFinaSubscriptions\State\StateMachine;
 use Elcreator\aFinaSubscriptions\State\Status;
 use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Time;
+use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -36,6 +37,7 @@ final class StateApplier
         private Clock $clock,
         private PlanCatalog $plans,
         private Checkouts $checkouts,
+        private Consents $consents,
     ) {
     }
 
@@ -51,7 +53,7 @@ final class StateApplier
             return ['skipped' => $row];
         }
 
-        return DB::transaction(function () use ($event, $p, $connectionId, $ref, $row) {
+        $receipt = DB::transaction(function () use ($event, $p, $connectionId, $ref, $row) {
             $member = $this->members->lock((string) $row->environment, (string) $row->local_user_id);
             $row = $this->store->lock((int) $row->id);
             $revision = (int) $p['revision'];
@@ -108,6 +110,9 @@ final class StateApplier
 
             return $receipt + ['status' => $row->status];
         }, 3);
+        $this->consents->announce((int) $row->id);
+
+        return $receipt;
     }
 
     /** @return array<string, mixed> receipt */
@@ -119,7 +124,7 @@ final class StateApplier
         $found = $this->linkable($this->store->resolve($connectionId, $ref, $p['local_ref'] ?? null), $connectionId, $ref, (string) $p['environment']);
         $row = is_object($found) ? $found : null;
 
-        return DB::transaction(function () use ($event, $p, $ref, $row) {
+        $receipt = DB::transaction(function () use ($event, $p, $ref, $row) {
             $member = $row === null ? null : $this->members->lock((string) $row->environment, (string) $row->local_user_id);
             $row = $row === null ? null : $this->store->lock((int) $row->id);
             [$period, $created] = $this->periods->record($event);
@@ -143,6 +148,12 @@ final class StateApplier
 
             return $receipt + ['status' => $row->status];
         }, 3);
+
+        if ($row !== null) {
+            $this->consents->announce((int) $row->id);
+        }
+
+        return $receipt;
     }
 
     /** @return array<string, mixed> receipt */
@@ -224,7 +235,7 @@ final class StateApplier
             return 0;
         }
 
-        return DB::transaction(function () use ($row, $connectionId, $subscriptionRef) {
+        $count = DB::transaction(function () use ($row, $connectionId, $subscriptionRef) {
             $member = $this->members->lock((string) $row->environment, (string) $row->local_user_id);
             $row = $this->store->lock((int) $row->id);
             $count = 0;
@@ -243,6 +254,9 @@ final class StateApplier
 
             return $count;
         }, 3);
+        $this->consents->announce((int) $row->id);
+
+        return $count;
     }
 
     /**

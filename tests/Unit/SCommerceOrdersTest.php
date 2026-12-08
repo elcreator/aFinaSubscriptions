@@ -37,7 +37,7 @@ it('writes one sCommerce order per paid period that the ledger can settle and re
         ->and($order->totals)->toMatchArray(['subtotal_net' => 5.61, 'tax_total' => 1.29, 'grand_total' => 6.9])
         ->and($order->meta['integration'])->toBe(['environment' => 'test', 'actorId' => 0, 'source' => 'afinasubscriptions'])
         ->and($order->meta['afinasubscriptions'])->toMatchArray(['subscription_id' => $uuid, 'invoice_ref' => 'in_1', 'plan' => 'silver-monthly',
-            'withdrawal' => ['accepted_at' => '2026-12-06T09:58:00.000Z', 'text_version' => '2026-12', 'period_days' => 14]])
+            'withdrawal' => ['mode' => 'service', 'accepted_at' => '2026-12-06T09:58:00.000Z', 'text_version' => '2026-12', 'period_days' => 14]])
         ->and(OrderTaxes::$calls)->toBe([[$order->identifier, 'afinasubscriptions']])
         ->and(DB::table('afsub_consents')->value('order_source'))->toBe('scommerce');
 })->skip(PHP_VERSION_ID < 80400, 'sCommerce needs PHP 8.4');

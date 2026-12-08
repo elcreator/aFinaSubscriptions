@@ -264,7 +264,8 @@ final class PeriodSettler
             $period->period_end,
             (int) $period->amount_minor,
             (string) $period->currency,
-            $consent === null ? null : ['accepted_at' => $consent['accepted_at'], 'text_version' => $consent['text_version'], 'period_days' => $consent['period_days']],
+            $consent === null ? null : ['mode' => $consent['mode'], 'accepted_at' => $consent['accepted_at'], 'text_version' => $consent['text_version'],
+                'period_days' => $consent['period_days']],
         );
     }
 
