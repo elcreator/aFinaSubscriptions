@@ -1,0 +1,148 @@
+<?php
+
+namespace Elcreator\aFinaSubscriptions;
+
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Console\Schedules;
+use Elcreator\aFina\Events\EventPublisher;
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
+use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
+use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFinaSubscriptions\Console\TickCommand;
+use Elcreator\aFinaSubscriptions\Delivery\KernelEventsSubscriber;
+use Elcreator\aFinaSubscriptions\Members\Members;
+use Elcreator\aFinaSubscriptions\Orders\PeriodOrders;
+use Elcreator\aFinaSubscriptions\Orders\PeriodRecords;
+use Elcreator\aFinaSubscriptions\Orders\UnavailablePeriodOrders;
+use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
+use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
+use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
+use Elcreator\aFinaSubscriptions\SCommerce\SCommercePeriodOrders;
+use Elcreator\aFinaSubscriptions\Subscriptions\Checkouts;
+use Elcreator\aFinaSubscriptions\Subscriptions\StateApplier;
+use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
+use Elcreator\aFinaSubscriptions\Subscriptions\Subscriptions;
+use Elcreator\aFinaSubscriptions\Support\Clock;
+use Elcreator\aFinaSubscriptions\Support\Outbox;
+use Elcreator\aFinaSubscriptions\Support\SystemClock;
+use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
+use Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow;
+use EvolutionCMS\ServiceProvider;
+use Illuminate\Contracts\Container\Container;
+use Psr\Log\LoggerInterface;
+
+/**
+ * Subscriptions on the aFina kernel: plans from config, state from the kernel's subscription events, one order
+ * per paid period, and the member level for other packages. Talks to payment providers only through aFina; the
+ * kernel wiring is done in register(), because the delivery worker resolves the registry before any boot().
+ */
+class aFinaSubscriptionsServiceProvider extends ServiceProvider
+{
+    /** Translation namespace and the config key under `cms.settings`. */
+    public const NAME = 'aFinaSubscriptions';
+    public const VERSION = '0.1.0';
+
+    public function register(): void
+    {
+        $this->mergeConfigFrom(dirname(__DIR__) . '/config/aFinaSubscriptions.php', 'cms.settings.' . self::NAME);
+        $config = static fn ($app): array => (array) $app['config']->get('cms.settings.' . self::NAME, []);
+
+        $this->app->singleton(Settings::class, static fn ($app) => Settings::fromConfig($config($app)));
+        $this->app->singleton(PlanCatalog::class, static fn ($app) => PlanCatalog::fromConfig((array) ($config($app)['levels'] ?? []), (array) ($config($app)['plans'] ?? [])));
+        $this->app->singleton(PriceRefs::class, static fn ($app) => new PriceRefs($app->make(PlanCatalog::class),
+            static fn (): ?MappingRepository => class_exists(MappingRepository::class) ? $app->make(MappingRepository::class) : null));
+
+        if (!$this->app->bound(Clock::class)) {
+            $this->app->singleton(Clock::class, SystemClock::class);
+        }
+
+        $this->app->singleton(SubscriptionStore::class);
+        $this->app->singleton(Consents::class);
+        $this->app->singleton(WithdrawalWindow::class);
+        $this->app->singleton(Members::class);
+        $this->app->singleton(Checkouts::class);
+
+        if (!$this->app->bound(PeriodOrders::class)) {
+            $this->app->singleton(PeriodOrders::class, static fn ($app) => self::orders($app));
+        }
+
+        $this->app->singleton(PeriodSettler::class);
+        $this->app->singleton(StateApplier::class, static function ($app) {
+            Outbox::assertJoins($app->make(EventPublisher::class));
+
+            return new StateApplier($app->make(PriceRefs::class), $app->make(SubscriptionStore::class), $app->make(Members::class),
+                $app->make(PeriodSettler::class), $app->make(Settings::class), $app->make(Clock::class), $app->make(PlanCatalog::class),
+                $app->make(Checkouts::class), $app->make(Consents::class));
+        });
+        $this->app->singleton(Subscriptions::class, static fn ($app) => new Subscriptions(
+            $app->make(PlanCatalog::class),
+            $app->make(PriceRefs::class),
+            $app->make(SubscriptionStore::class),
+            $app->make(Consents::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+            static fn () => $app->make(RecurringPayments::class),
+            static fn () => $app->make(ConnectionRepository::class),
+            $app->make(Members::class),
+            $app->make(Checkouts::class),
+        ));
+        $this->app->singleton(Ticker::class, static fn ($app) => new Ticker(
+            $app->make(StateApplier::class),
+            $app->make(SubscriptionStore::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+            static fn () => $app->make(RecurringPayments::class),
+            static fn () => $app->make(ConnectionRepository::class),
+            static fn () => $app->make(SubscriptionInvoices::class),
+            $app->make(Consents::class),
+            $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null,
+        ));
+
+        // Consumers go in when the registry appears, in every process: before the worker reads the minimisation policy.
+        $subscribe = fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app);
+
+        if ($this->app->resolved(SubscriptionRegistry::class)) {
+            $subscribe($this->app->make(SubscriptionRegistry::class), $this->app);
+        } else {
+            $this->app->afterResolving(SubscriptionRegistry::class, $subscribe);
+        }
+    }
+
+    public function boot(): void
+    {
+        $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
+        $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
+        $this->commands([TickCommand::class]);
+
+        if ($this->app->make(Settings::class)->enabled && class_exists(Schedules::class)) {
+            Schedules::everyMinute($this->app, TickCommand::NAME);
+        }
+    }
+
+    /** The order writer: sCommerce when configured or available (PHP 8.4), else period records of this package. */
+    public static function orders(Container $app): PeriodOrders
+    {
+        $writer = $app->make(Settings::class)->writer;
+        $scommerce = SCommercePeriodOrders::supported();
+
+        return match (true) {
+            $writer === 'records' => new PeriodRecords(),
+            $scommerce && $writer !== 'records' => new SCommercePeriodOrders($app->make(ConnectionRepository::class), $app->make(Settings::class)),
+            $writer === 'scommerce' => new UnavailablePeriodOrders('scommerce'),
+            default => new PeriodRecords(),
+        };
+    }
+
+    /** A live and a test consumer: a test connection's events never change live subscriptions. */
+    private function subscribe(SubscriptionRegistry $registry, Container $app): void
+    {
+        if (!(bool) $app['config']->get('cms.settings.' . self::NAME . '.enable', true)) {
+            return;
+        }
+
+        foreach (['live', 'test'] as $environment) {
+            (new KernelEventsSubscriber($environment, static fn () => $app->make(StateApplier::class)))->register($registry, $app['config']);
+        }
+    }
+}
