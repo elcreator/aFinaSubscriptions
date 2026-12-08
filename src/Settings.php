@@ -6,6 +6,8 @@ namespace Elcreator\aFinaSubscriptions;
 final readonly class Settings
 {
     public const WRITERS = ['auto', 'scommerce', 'records'];
+    /** paid: a new level only once its invoice is settled; immediate: as soon as the provider reports the new price. */
+    public const GRANT_ON = ['paid', 'immediate'];
 
     /** @param array<string, ?string> $connections connection id per environment */
     public function __construct(
@@ -21,6 +23,9 @@ final readonly class Settings
         public string $methodCode = 'card',
         public int $pendingAfterMinutes = 60,
         public int $reconcileEveryMinutes = 60,
+        public string $grantOn = 'paid',
+        public int $renewalWaitHours = 24,
+        public int $checkoutTtlMinutes = 1440,
     ) {
     }
 
@@ -40,6 +45,7 @@ final readonly class Settings
         $writer = (string) ($config['orders']['writer'] ?? 'auto');
         $method = (string) ($config['orders']['method_code'] ?? 'card');
         $version = trim((string) ($config['withdrawal']['text_version'] ?? '1'));
+        $grantOn = $config['upgrade']['grant_on'] ?? 'paid';
 
         return new self(
             enabled: (bool) ($config['enable'] ?? true),
@@ -54,6 +60,10 @@ final readonly class Settings
             methodCode: preg_match('/^[a-z][a-z0-9_]{0,31}$/D', $method) ? $method : 'card',
             pendingAfterMinutes: $int($config['reconcile']['pending_after_minutes'] ?? null, 60, 1, 10080),
             reconcileEveryMinutes: $int($config['reconcile']['every_minutes'] ?? null, 60, 1, 10080),
+            // Anything but `immediate` waits for the payment.
+            grantOn: $grantOn === 'immediate' ? 'immediate' : 'paid',
+            renewalWaitHours: $int($config['renewal_wait_hours'] ?? null, 24, 0, 168),
+            checkoutTtlMinutes: $int($config['checkout']['ttl_minutes'] ?? null, 1440, 5, 10080),
         );
     }
 

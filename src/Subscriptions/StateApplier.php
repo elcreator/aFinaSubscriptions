@@ -6,6 +6,7 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFinaSubscriptions\Members\Members;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
+use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
 use Elcreator\aFinaSubscriptions\Settings;
 use Elcreator\aFinaSubscriptions\State\StateMachine;
@@ -33,6 +34,8 @@ final class StateApplier
         private PeriodSettler $periods,
         private Settings $settings,
         private Clock $clock,
+        private PlanCatalog $plans,
+        private Checkouts $checkouts,
     ) {
     }
 
@@ -80,6 +83,8 @@ final class StateApplier
                 'failing_since' => $failing,
                 'past_due_since' => $pastDueSince,
                 'grace_until' => $graceUntil,
+                // A closed grace window lets the next one ask the provider to cancel again.
+                'cancel_requested_at' => $pastDueSince === null ? null : $row->cancel_requested_at,
                 'kernel_revision' => $revision,
                 'observed_at' => (string) $p['observed_at'],
                 // The price names no plan, or two: no level until config or the mapping says which.
@@ -90,6 +95,8 @@ final class StateApplier
             $receipt = ['applied' => $revision];
 
             if ($linking) {
+                $this->checkouts->release((int) $row->id);
+
                 foreach ($this->periods->waiting($connectionId, $ref) as $period) {
                     [$row, $settled] = $this->periods->settle($period, $row);
                     $receipt['periods'][] = $settled;
@@ -127,6 +134,7 @@ final class StateApplier
 
             if ($row->subscription_ref === null) {
                 $row = $this->store->update($row, ['subscription_ref' => $ref]);
+                $this->checkouts->release((int) $row->id);
             }
 
             [$row, $receipt] = $this->periods->settle($period, $row);
@@ -263,10 +271,36 @@ final class StateApplier
 
     private function rederive(object $row): object
     {
-        $derived = StateMachine::derive(SubscriptionStore::facts($row), $this->clock->now());
+        [$paid, $covered, $refused, $paidPlan] = $this->periods->coverage($row);
+        // A renewal not seen yet may still be paid: wait for it; one that arrived and was not accepted pays for nothing.
+        $through = $covered === null || $refused ? $covered : Time::addMinutes($covered, $this->settings->renewalWaitHours * 60);
+        $derived = StateMachine::derive(SubscriptionStore::facts($row, $paid, $through), $this->clock->now());
         $endedAt = $derived->status === Status::ENDED ? ($row->status === Status::ENDED && $row->ended_at !== null ? $row->ended_at : $derived->endedAt) : null;
 
-        return $this->store->update($row, ['status' => $derived->status, 'deadline_at' => $derived->deadline, 'ended_at' => $endedAt]);
+        return $this->store->update($row, ['status' => $derived->status, 'deadline_at' => $derived->deadline, 'ended_at' => $endedAt,
+            'granted_plan_code' => $this->granted($row->plan_code, $paidPlan), 'covered_until' => $covered]);
+    }
+
+    /**
+     * The plan whose level the subscription gives: the provider's current plan, but with upgrade.grant_on = paid
+     * never above the plan of the latest accepted period, so an upgrade counts once its invoice is settled and a
+     * downgrade at once. None when either plan is unknown.
+     */
+    private function granted(?string $current, ?string $paid): ?string
+    {
+        $now = $this->plans->get($current);
+
+        if ($now === null || $this->settings->grantOn === 'immediate') {
+            return $now?->code;
+        }
+
+        $settled = $this->plans->get($paid);
+
+        if ($settled === null) {
+            return null;
+        }
+
+        return $this->plans->rank($settled->level) < $this->plans->rank($now->level) ? $settled->code : $now->code;
     }
 
     /** The row, or why a kernel event cannot be applied to it. */

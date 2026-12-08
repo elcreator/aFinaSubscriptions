@@ -35,6 +35,21 @@ return [
     // Days of access kept after a renewal fails, counted from the first failed attempt.
     'grace_days' => 7,
 
+    // Hours of access kept after a paid period ends while the provider reports the subscription active and its
+    // renewal invoice is not paid yet. A renewal that arrived and was not accepted ends access at the period end.
+    'renewal_wait_hours' => 24,
+
+    'upgrade' => [
+        // paid: the higher level only once the upgrade's prorated invoice is settled; immediate: as soon as the
+        // provider reports the new price. A lower level always applies as soon as the provider reports it.
+        'grant_on' => 'paid',
+    ],
+
+    'checkout' => [
+        // An open checkout blocks another one for the same member until it links a subscription or expires.
+        'ttl_minutes' => 1440,
+    ],
+
     // Right of withdrawal for digital content: the customer agrees to immediate access and loses the right to
     // withdraw. Raise text_version whenever the text changes; a checkout with another version is refused.
     'withdrawal' => [

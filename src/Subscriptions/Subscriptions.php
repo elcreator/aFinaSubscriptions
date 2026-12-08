@@ -9,6 +9,7 @@ use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\SubscriptionResult;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
+use Elcreator\aFinaSubscriptions\Members\Members;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
 use Elcreator\aFinaSubscriptions\Settings;
@@ -45,6 +46,8 @@ final class Subscriptions
         private Clock $clock,
         private \Closure $recurring,
         private \Closure $connections,
+        private Members $members,
+        private Checkouts $checkouts,
     ) {
     }
 
@@ -78,7 +81,12 @@ final class Subscriptions
         $this->checkConsent($consent);
         $user = (string) $userId;
 
-        $row = DB::transaction(function () use ($user, $environment, $intentKey, $plan, $connectionId, $consent) {
+        $now = $this->clock->now();
+
+        $row = DB::transaction(function () use ($user, $environment, $intentKey, $plan, $connectionId, $consent, $now) {
+            // The member, then the member's checkout: one open checkout per member and environment.
+            $this->members->lock($environment, $user);
+            $checkout = $this->checkouts->lock($environment, $user);
             $existing = DB::table(SubscriptionStore::TABLE)->where('environment', $environment)->where('local_user_id', $user)
                 ->where('intent_key', $intentKey)->lockForUpdate()->first();
 
@@ -90,13 +98,24 @@ final class Subscriptions
                 return $existing;
             }
 
+            $open = Checkouts::open($checkout, $now);
+            $pending = $open === null ? null : $this->store->find($open);
+
+            if ($pending !== null && $pending->status === Status::INCOMPLETE && $pending->subscription_ref === null) {
+                // Another form of the same checkout gets the same provider session, never a second one.
+                if ($pending->plan_code !== $plan->code || $pending->connection_id !== $connectionId) {
+                    throw new SubscriptionRefused('checkout_open');
+                }
+
+                return $pending;
+            }
+
             foreach ($this->store->forUser($environment, $user, true) as $other) {
                 if (Status::grantsAccess((string) $other->status) || ($other->status === Status::INCOMPLETE && $other->subscription_ref !== null)) {
                     throw new SubscriptionRefused('already_subscribed');
                 }
             }
 
-            $now = Carbon::now();
             $id = DB::table(SubscriptionStore::TABLE)->insertGetId([
                 'uuid' => (string) Str::uuid(),
                 'environment' => $environment,
@@ -106,17 +125,27 @@ final class Subscriptions
                 'plan_code' => $plan->code,
                 'status' => Status::INCOMPLETE,
                 'revision' => 1,
-                'created_at' => $now,
-                'updated_at' => $now,
+                'created_at' => Carbon::now(),
+                'updated_at' => Carbon::now(),
             ]);
             $row = $this->store->find($id);
             $this->consents->record($row, $consent, $this->settings->withdrawalDays);
+            $this->checkouts->start($checkout, $id, $plan->code, Time::addMinutes($now, $this->settings->checkoutTtlMinutes));
 
             return $row;
         }, 3);
 
         $answer = ($this->recurring)()->checkout($this->context($row, 'evo-web-user:' . $user), (string) $row->uuid, $priceRef, $successUrl, $cancelUrl,
             'afsub.checkout:' . $row->uuid, null, 1, ['plan' => $plan->code]);
+        $expires = $answer->evidence['expires_at'] ?? null;
+
+        if (is_string($expires) && Time::valid($expires)) {
+            $this->checkouts->expireBy((int) $row->id, Time::canonical($expires));
+        }
+
+        if ($answer->status === OutcomeStatus::REJECTED) {
+            $this->checkouts->release((int) $row->id);
+        }
 
         return match ($answer->status) {
             OutcomeStatus::REJECTED => throw new SubscriptionRefused('provider_rejected', $answer->errorCode),
@@ -227,7 +256,7 @@ final class Subscriptions
         return array_map(fn (object $row) => [
             'id' => (string) $row->uuid,
             'plan' => $row->plan_code,
-            'level' => $this->plans->get($row->plan_code)?->level,
+            'level' => Status::grantsAccess((string) $row->status) ? $this->plans->get($row->granted_plan_code)?->level : null,
             'status' => (string) $row->status,
             'current_period_end' => $row->current_period_end,
             'cancel_at_period_end' => (bool) $row->cancel_at_period_end,

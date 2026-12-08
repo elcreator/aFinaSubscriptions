@@ -46,8 +46,8 @@ Use `Elcreator\aFinaSubscriptions\Subscriptions\Subscriptions` from the containe
 
 | Method | Does |
 |---|---|
-| `checkout($userId, $plan, $environment, WithdrawalConsent $consent, $successUrl, $cancelUrl, $intentKey)` | Opens the provider's checkout and returns `subscriptionId` and `redirectUrl`. The same intent key returns the same checkout. |
-| `changePlan($subscriptionId, $plan, $actorId)` | **Upgrade** (a higher level, a longer interval, or a dearer plan): applied now, with the provider's proration. **Downgrade**: scheduled at the provider for the period end. Choosing the current plan drops a scheduled change. |
+| `checkout($userId, $plan, $environment, WithdrawalConsent $consent, $successUrl, $cancelUrl, $intentKey)` | Opens the provider's checkout and returns `subscriptionId` and `redirectUrl`. The same intent key returns the same checkout. A member has at most one open checkout per environment: another form for the same plan gets the same provider session, and one for another plan is refused with `checkout_open`. A checkout stays open until the provider links its subscription or it expires (`checkout.ttl_minutes`, or the provider session's own expiry when the provider reports one). |
+| `changePlan($subscriptionId, $plan, $actorId)` | **Upgrade** (a higher level, a longer interval, or a dearer plan): applied now, with the provider's proration. With `upgrade.grant_on = paid` (the default) the higher level is given only once the prorated invoice is settled; `immediate` gives it as soon as the provider reports the new price. **Downgrade**: scheduled at the provider for the period end; the lower level applies as soon as the provider reports it. Choosing the current plan drops a scheduled change. |
 | `cancel($subscriptionId, $atPeriodEnd, $actorId)`, `resume($subscriptionId, $actorId)` | Cancels, or takes back a cancellation at the period end. |
 | `forUser($environment, $userId)` | Lists the user's subscriptions, without any provider references. |
 
@@ -67,16 +67,16 @@ The package stores the consent time, the text version, the withdrawal period (`w
 
 Only the consumer of the kernel's events and the scheduled tick change the state. Each change runs in one transaction with the outbox, under locks taken in this order: member, then subscription, then period.
 
-The status is derived from the newest provider state (by kernel `revision`), the paid periods and the clock:
+The status is derived from the newest provider state (by kernel `revision`), the accepted periods and the clock. A provider that reports a subscription active does not by itself pay for it: access lasts as long as accepted periods cover it. After the last accepted period ends, access waits `renewal_wait_hours` (24 by default) for the renewal invoice; a renewal that arrived and was not accepted ends access at that period end.
 
 | status | when | access |
 |---|---|---|
 | `incomplete` | not paid yet, or anything unknown | no |
-| `active` | paid, provider active | yes |
+| `active` | provider active, covered by accepted periods | yes, until they end (plus the renewal wait) |
 | `canceled` | paid, cancels at the period end | yes, until the period end |
 | `past_due` | a renewal failed and the provider still retries | yes, until `grace_until` |
 | `grace` | the provider gave up, but the site's grace window is still open | yes, until `grace_until` |
-| `ended` | the period or grace window passed, or the provider ended the subscription | no |
+| `ended` | the period, the paid coverage or the grace window passed, or the provider ended the subscription | no |
 
 `trialing` is reserved: the kernel does not report trials yet.
 
@@ -93,7 +93,7 @@ How events are handled:
 Each paid invoice becomes one period: one order, then `SubscriptionInvoices::allocate()`. The allocation releases the `PaymentCaptured` that the kernel holds, so the ledger and refunds work on that period alone.
 
 - **sCommerce orders** have one virtual line: the plan SKU, the invoice amount and currency, and a tax split from `tax.rate_bp`. They also carry `meta.integration.environment` and the connection's aFina payment method.
-- **Never paid:** a period in another currency, of an unknown plan, or whose payment was already allocated elsewhere is flagged for attention and gives no access.
+- **Never paid:** a period in another currency, of an unknown plan, or whose payment was already allocated elsewhere is flagged for attention and gives no access for its time.
 - **Proration:** the extra charge of an upgrade (`billing_reason = update`) is its own period.
 
 ## Events
@@ -108,7 +108,7 @@ Published when a member's level or payment flag changes. The entity type is `mem
 |---|---|
 | `local_user_id` | web user id, as digits |
 | `environment` | `live` or `test` |
-| `level` | the highest level the member's subscriptions give; absent when none does |
+| `level` | the highest level paid for by the member's subscriptions; absent when none gives one |
 | `previous_level` | the level before; absent when there was none |
 | `past_due` | `true` when the access is kept only by the grace window |
 | `reason` | `subscribed`, `upgraded`, `downgraded`, `past_due`, `recovered`, `ended`, `grace_expired` |

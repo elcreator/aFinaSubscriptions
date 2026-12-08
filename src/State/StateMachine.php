@@ -3,6 +3,7 @@
 namespace Elcreator\aFinaSubscriptions\State;
 
 use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
+use Elcreator\aFinaSubscriptions\Support\Time;
 
 /**
  * The local status of a subscription, from the facts and the clock. Pure: the same facts at the same time give
@@ -12,17 +13,19 @@ use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
  * |-----------|-----------------------------------------------|---------------------------------|
  * | none      |                                               | incomplete                      |
  * | incomplete|                                               | incomplete                      |
- * | active    | no paid period                                | incomplete (access after payment) |
+ * | active    | no accepted period                            | incomplete (access after payment) |
+ * | active    | paid through passed                           | ended when the paid access ended |
  * | active    | paid, cancel at period end, before the end    | canceled, until the period end  |
  * | active    | paid, cancel at period end, end passed        | ended at the period end         |
- * | active    | paid                                          | active                          |
+ * | active    | paid                                          | active, until paid through      |
  * | past_due  | paid, before grace_until                      | past_due, until grace_until     |
  * | past_due  | paid, grace_until passed                      | ended at grace_until            |
  * | canceled  | paid, was past due, before grace_until        | grace, until grace_until        |
  * | canceled  | otherwise                                     | ended when the provider ended it |
  *
  * Anything unknown (an unknown provider status, past due without a paid period, a missing grace window) gives
- * no access.
+ * no access. A provider that reports a subscription active does not by itself pay for it: access lasts as long
+ * as accepted periods do (Facts::$paidThrough).
  */
 final class StateMachine
 {
@@ -36,17 +39,21 @@ final class StateMachine
                     return new Derived(Status::INCOMPLETE);
                 }
 
+                $paid = $facts->paidThrough;
+
                 if (!$facts->cancelAtPeriodEnd) {
-                    return new Derived(Status::ACTIVE);
+                    return $paid !== null && strcmp($now, $paid) >= 0 ? $ended($paid) : new Derived(Status::ACTIVE, $paid);
                 }
 
-                if ($facts->currentPeriodEnd === null) {
-                    // The provider names no end: access stays until it reports the subscription canceled.
+                // Access ends at the period end, or earlier when no accepted period pays for it.
+                $end = Time::earliest($facts->currentPeriodEnd, $paid);
+
+                if ($end === null) {
+                    // Neither names an end: access stays until the provider reports the subscription canceled.
                     return new Derived(Status::CANCELED);
                 }
 
-                return strcmp($now, $facts->currentPeriodEnd) >= 0 ? $ended($facts->currentPeriodEnd)
-                    : new Derived(Status::CANCELED, $facts->currentPeriodEnd);
+                return strcmp($now, $end) >= 0 ? $ended($end) : new Derived(Status::CANCELED, $end);
 
             case SubscriptionContract::PAST_DUE:
                 if (!$facts->paid || $facts->graceUntil === null) {

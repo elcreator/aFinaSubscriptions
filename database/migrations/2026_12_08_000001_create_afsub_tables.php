@@ -22,6 +22,10 @@ return new class extends Migration
                 $table->string('subscription_ref', 128)->nullable();
                 $table->string('intent_key', 64)->nullable();
                 $table->string('plan_code', 64)->nullable();
+                // The plan whose level is given: the paid one (see upgrade.grant_on), never above the provider's.
+                $table->string('granted_plan_code', 64)->nullable();
+                // The end of the paid periods accepted so far.
+                $table->string('covered_until', 24)->nullable();
                 $table->string('status', 16);
                 $table->string('provider_status', 16)->nullable();
                 $table->string('price_ref', 191)->nullable();
@@ -113,6 +117,20 @@ return new class extends Migration
             });
         }
 
+        // One open checkout per member and environment: a second form never opens a second provider session.
+        if (!Schema::hasTable('afsub_checkouts')) {
+            Schema::create('afsub_checkouts', function (Blueprint $table) {
+                $table->id();
+                $table->string('environment', 8);
+                $table->string('local_user_id', 20);
+                $table->unsignedBigInteger('subscription_id')->nullable();
+                $table->string('plan_code', 64)->nullable();
+                $table->string('expires_at', 24)->nullable();
+                $table->timestamps();
+                $table->unique(['environment', 'local_user_id']);
+            });
+        }
+
         if (!Schema::hasTable('afsub_consents')) {
             Schema::create('afsub_consents', function (Blueprint $table) {
                 $table->id();
@@ -132,7 +150,7 @@ return new class extends Migration
 
     public function down(): void
     {
-        foreach (['afsub_consents', 'afsub_grants', 'afsub_members', 'afsub_periods', 'afsub_subscriptions'] as $table) {
+        foreach (['afsub_consents', 'afsub_checkouts', 'afsub_grants', 'afsub_members', 'afsub_periods', 'afsub_subscriptions'] as $table) {
             Schema::dropIfExists($table);
         }
     }

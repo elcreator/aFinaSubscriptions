@@ -97,7 +97,7 @@ it('settles a paid invoice that arrives before its subscription is known once th
         ->and(afsubMember()->level)->toBe('silver');
 });
 
-it('upgrades now through the provider, once per click, and records the prorated top-up as its own period without credits', function () {
+it('upgrades now through the provider, once per click, and gives the higher level only once the prorated invoice is settled', function () {
     $uuid = afsubActive();
 
     $first = afsubSubscriptions()->changePlan($uuid, 'gold-monthly', 'evo-web-user:42');
@@ -106,17 +106,79 @@ it('upgrades now through the provider, once per click, and records the prorated 
 
     expect([$first->action, $first->outcome, $again->outcome])->toBe(['change_now', 'confirmed', 'confirmed'])
         ->and(array_column(afsubMock()->subscriptionCalls, 'method'))->toBe(['checkout', 'changePriceNow'])
-        ->and(afsubRow($uuid))->toMatchObject(['plan_code' => 'gold-monthly', 'status' => 'active', 'current_period_end' => AFSUB_PERIOD_END])
-        ->and(afsubMember()->level)->toBe('gold')
-        ->and(afsubEvents(MembershipContract::TYPE)[1]->payload)->toMatchArray(['level' => 'gold', 'previous_level' => 'silver', 'reason' => 'upgraded', 'revision' => 2]);
+        ->and(afsubRow($uuid))->toMatchObject(['plan_code' => 'gold-monthly', 'granted_plan_code' => 'silver-monthly', 'status' => 'active',
+            'current_period_end' => AFSUB_PERIOD_END])
+        ->and(afsubMember()->level)->toBe('silver')
+        ->and(afsubEvents(MembershipContract::TYPE))->toHaveCount(1)
+        ->and(afsubSubscriptions()->forUser('test', 42)[0])->toMatchArray(['plan' => 'gold-monthly', 'level' => 'silver']);
 
     afsubWebhook('evt_in_2', 'invoice.paid', afsubInvoice('in_2', $uuid, ['billing_reason' => 'update', 'amount_minor' => 800, 'price' => 'price_gold_m',
-        'period_start' => '2026-12-06T10:00:00.000Z']));
+        'period_start' => '2026-12-06T10:00:00.000Z', 'occurred_at' => '2026-12-06T10:00:30.000Z']));
     afsubDeliver();
 
     expect(DB::table('afsub_periods')->where('invoice_ref', 'in_2')->first())->toMatchObject(['status' => 'allocated', 'plan_code' => 'gold-monthly', 'amount_minor' => 800])
+        ->and(afsubRow($uuid)->granted_plan_code)->toBe('gold-monthly')
+        ->and(afsubMember()->level)->toBe('gold')
+        ->and(afsubEvents(MembershipContract::TYPE)[1]->payload)->toMatchArray(['level' => 'gold', 'previous_level' => 'silver', 'reason' => 'upgraded',
+            'revision' => 2, 'changed_at' => '2026-12-06T10:00:30.000Z', 'plan_code' => 'gold-monthly'])
         ->and(afsubEvents(AllowanceContract::TYPE))->toHaveCount(1)
         ->and(afsubEvents('PaymentCaptured'))->toHaveCount(2);
+});
+
+it('keeps the lower level when the prorated invoice of an upgrade fails, through the grace window', function () {
+    $uuid = afsubActive();
+    afsubSubscriptions()->changePlan($uuid, 'gold-monthly', 'evo-web-user:42');
+    afsubWebhook('evt_fail_up', 'invoice.payment_failed', ['payment_id' => 'pi_up', 'invoice_id' => 'in_up', 'subscription_id' => 'sub_1', 'attempt' => 1,
+        'failure_code' => 'card_declined', 'occurred_at' => '2026-12-06T10:00:10.000Z']);
+    afsubWebhook('evt_sub_pd', 'subscription.updated', afsubState($uuid, ['status' => 'past_due', 'price' => 'price_gold_m',
+        'occurred_at' => '2026-12-06T10:00:20.000Z']));
+    afsubDeliver();
+
+    expect(afsubRow($uuid))->toMatchObject(['status' => 'past_due', 'plan_code' => 'gold-monthly', 'granted_plan_code' => 'silver-monthly'])
+        ->and(afsubMember())->toMatchObject(['level' => 'silver', 'past_due' => 1]);
+});
+
+it('gives the higher level as soon as the provider reports it when configured to', function () {
+    $this->app = afsubBoot(['upgrade' => ['grant_on' => 'immediate']]);
+    $uuid = afsubActive();
+    afsubSubscriptions()->changePlan($uuid, 'gold-monthly', 'evo-web-user:42');
+    afsubDeliver();
+
+    expect(afsubRow($uuid)->granted_plan_code)->toBe('gold-monthly')
+        ->and(afsubMember()->level)->toBe('gold')
+        ->and(afsubEvents(MembershipContract::TYPE)[1]->payload)->toMatchArray(['level' => 'gold', 'reason' => 'upgraded']);
+});
+
+it('ends access at the end of the last accepted period when the renewal is not accepted', function () {
+    $uuid = afsubActive();
+    afsubAt('2027-01-06 10:00:00');
+    afsubWebhook('evt_sub_2', 'subscription.updated', afsubState($uuid, ['period_start' => AFSUB_PERIOD_END, 'period_end' => '2027-02-06T09:59:00.000Z',
+        'occurred_at' => '2027-01-06T09:59:10.000Z']));
+    afsubDeliver();
+    $waiting = afsubRow($uuid);
+
+    afsubWebhook('evt_in_2', 'invoice.paid', afsubInvoice('in_2', $uuid, ['billing_reason' => 'cycle', 'currency' => 'USD', 'period_start' => AFSUB_PERIOD_END,
+        'period_end' => '2027-02-06T09:59:00.000Z', 'occurred_at' => '2027-01-06T09:59:20.000Z']));
+    afsubDeliver();
+
+    expect($waiting)->toMatchObject(['status' => 'active', 'covered_until' => AFSUB_PERIOD_END, 'deadline_at' => '2027-01-07T09:59:00.000Z'])
+        ->and(DB::table('afsub_periods')->where('invoice_ref', 'in_2')->value('attention'))->toBe('currency_mismatch')
+        ->and(afsubRow($uuid))->toMatchObject(['status' => 'ended', 'ended_at' => AFSUB_PERIOD_END, 'provider_status' => 'active'])
+        ->and(afsubMember()->level)->toBeNull()
+        ->and(afsubEvents(AllowanceContract::TYPE))->toHaveCount(1)
+        ->and(collect(afsubEvents(MembershipContract::TYPE))->last()->payload)->toMatchArray(['reason' => 'ended', 'previous_level' => 'silver']);
+});
+
+it('ends access when no renewal is paid within the renewal wait although the provider still reports the subscription active', function () {
+    $uuid = afsubActive();
+    afsubAt('2027-01-07 09:58:59');
+    $before = $this->app->make(Elcreator\aFinaSubscriptions\Ticker::class)->run();
+    afsubAt('2027-01-07 09:59:00');
+    $after = $this->app->make(Elcreator\aFinaSubscriptions\Ticker::class)->run();
+
+    expect([$before['expired'], $after['expired']])->toBe([0, 1])
+        ->and(afsubRow($uuid))->toMatchObject(['status' => 'ended', 'ended_at' => '2027-01-07T09:59:00.000Z'])
+        ->and(afsubMember()->level)->toBeNull();
 });
 
 it('schedules a downgrade at the provider, keeps the level until the provider applies it, then bills the lower plan', function () {
@@ -202,7 +264,7 @@ it('keeps access after a cancel until the provider period ends, takes a resume b
     afsubAt('2027-01-06 10:00:00');
     $after = $this->app->make(Elcreator\aFinaSubscriptions\Ticker::class)->run();
 
-    expect([$canceled->status, $canceled->deadline_at, $resumed->status, $resumed->deadline_at])->toBe(['canceled', AFSUB_PERIOD_END, 'active', null])
+    expect([$canceled->status, $canceled->deadline_at, $resumed->status, $resumed->deadline_at])->toBe(['canceled', AFSUB_PERIOD_END, 'active', '2027-01-07T09:59:00.000Z'])
         ->and([$before['expired'], $after['expired']])->toBe([0, 1])
         ->and(afsubRow($uuid))->toMatchObject(['status' => 'ended', 'ended_at' => AFSUB_PERIOD_END, 'deadline_at' => null])
         ->and(afsubMember()->level)->toBeNull()
@@ -374,4 +436,45 @@ it('fails with a coded permanent error when the minimisation policy hides member
         ->and($subscriber->handle($other)->receipt)->toBe(['skipped' => 'not_handled'])
         ->and($this->app['config']->get('cms.settings.aFina.minimisation.recipients')['afinasubscriptions/live/subscriptions.v1'])
         ->toBe(Elcreator\aFina\Events\Subscriptions\SubscriptionContract::MINIMISATION);
+});
+
+it('asks the provider to cancel again when a later grace window runs out after a recovery', function () {
+    $uuid = afsubActive();
+    $ticker = $this->app->make(Elcreator\aFinaSubscriptions\Ticker::class);
+
+    afsubAt('2027-01-06 10:00:00');
+    afsubWebhook('evt_pd_1', 'subscription.updated', afsubState($uuid, ['status' => 'past_due', 'occurred_at' => '2027-01-06T09:59:10.000Z']));
+    afsubDeliver();
+    afsubAt('2027-01-13 10:00:00');
+    $first = $ticker->run();
+    afsubDeliver();
+    $requested = afsubRow($uuid)->cancel_requested_at;
+
+    // The customer pays after all and the provider takes the subscription back.
+    afsubAt('2027-01-13 10:05:00');
+    afsubWebhook('evt_in_2', 'invoice.paid', afsubInvoice('in_2', $uuid, ['billing_reason' => 'cycle', 'period_start' => AFSUB_PERIOD_END,
+        'period_end' => '2027-02-06T09:59:00.000Z', 'occurred_at' => '2027-01-13T10:04:00.000Z']));
+    afsubWebhook('evt_back', 'subscription.updated', afsubState($uuid, ['period_start' => AFSUB_PERIOD_END, 'period_end' => '2027-02-06T09:59:00.000Z',
+        'occurred_at' => '2027-01-13T10:04:10.000Z']));
+    afsubDeliver();
+    $recovered = afsubRow($uuid);
+    afsubSeedRemote($uuid, 'price_silver_m', '2027-01-13T10:04:10.000Z');
+
+    afsubAt('2027-02-06 10:00:00');
+    afsubWebhook('evt_pd_2', 'subscription.updated', afsubState($uuid, ['status' => 'past_due', 'period_start' => '2027-02-06T09:59:00.000Z',
+        'period_end' => '2027-03-06T09:59:00.000Z', 'occurred_at' => '2027-02-06T09:59:10.000Z']));
+    afsubDeliver();
+    afsubAt('2027-02-13 10:00:00');
+    $second = $ticker->run();
+    afsubDeliver();
+
+    $cancels = array_values(array_filter(afsubMock()->subscriptionCalls, static fn ($c) => $c['method'] === 'cancel'));
+
+    expect([$first['cancel_requested'], $second['cancel_requested']])->toBe([1, 1])
+        ->and($requested)->not->toBeNull()
+        ->and($recovered)->toMatchObject(['status' => 'active', 'cancel_requested_at' => null, 'past_due_since' => null])
+        ->and($cancels)->toHaveCount(2)
+        ->and($cancels[0]['request']['idempotency_key'])->toBeString()->not->toBe($cancels[1]['request']['idempotency_key'])
+        ->and(afsubRow($uuid))->toMatchObject(['status' => 'ended', 'ended_at' => '2027-02-13T09:59:10.000Z'])
+        ->and(afsubMember()->level)->toBeNull();
 });

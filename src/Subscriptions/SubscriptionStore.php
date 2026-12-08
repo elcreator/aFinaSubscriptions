@@ -98,17 +98,22 @@ final class SubscriptionStore
         return $next;
     }
 
-    public static function facts(object $row): Facts
+    /**
+     * @param bool $paid whether an accepted period exists (PeriodSettler::coverage)
+     * @param string|null $paidThrough until when accepted periods pay for access
+     */
+    public static function facts(object $row, bool $paid, ?string $paidThrough): Facts
     {
         return new Facts(
             $row->provider_status,
-            (int) $row->paid_periods > 0,
+            $paid,
             (bool) $row->cancel_at_period_end,
             $row->current_period_end,
             $row->canceled_at,
             $row->observed_at,
             $row->past_due_since,
             $row->grace_until,
+            $paidThrough,
         );
     }
 }

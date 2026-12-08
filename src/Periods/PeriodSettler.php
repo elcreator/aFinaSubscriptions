@@ -40,6 +40,8 @@ final class PeriodSettler
     public const NO_CHARGE = 'no_charge';
     public const ATTENTION = 'attention';
     public const SETTLED = [self::ALLOCATED, self::NO_CHARGE, self::ATTENTION];
+    /** Periods that pay for access. */
+    public const ACCEPTED = [self::ALLOCATED, self::NO_CHARGE];
 
     public function __construct(
         private PlanCatalog $plans,
@@ -88,6 +90,43 @@ final class PeriodSettler
             ->lockForUpdate()->first();
 
         return [$row, $created];
+    }
+
+    /**
+     * What the accepted periods of a subscription pay for: whether there is one, the end of their coverage (a
+     * period without an end covers the provider's current period), whether a renewal from that end on arrived and
+     * was not accepted, and the plan of the latest accepted period.
+     *
+     * @return array{0: bool, 1: ?string, 2: bool, 3: ?string}
+     */
+    public function coverage(object $subscription): array
+    {
+        $periods = DB::table(self::TABLE)->where('subscription_id', $subscription->id)->whereIn('status', [...self::ACCEPTED, self::ATTENTION])
+            ->orderBy('id')->get();
+        $until = null;
+        $latest = null;
+        $start = static fn (object $p): string => (string) ($p->period_start ?? $p->paid_at);
+
+        foreach ($periods as $period) {
+            if (!in_array($period->status, self::ACCEPTED, true)) {
+                continue;
+            }
+
+            $end = $period->period_end ?? $subscription->current_period_end;
+            $until = $end === null ? $until : max((string) $until, (string) $end);
+
+            if ($latest === null || strcmp($start($period), $start($latest)) >= 0) {
+                $latest = $period;
+            }
+        }
+
+        if ($latest === null) {
+            return [false, null, false, null];
+        }
+
+        $refused = $until !== null && $periods->contains(static fn ($p) => $p->status === self::ATTENTION && strcmp($start($p), $until) >= 0);
+
+        return [true, $until, $refused, $latest->plan_code];
     }
 
     /** @return list<object> unlinked periods of a provider subscription, locked */

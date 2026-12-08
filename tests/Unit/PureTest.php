@@ -68,6 +68,10 @@ it('derives the local status from the provider facts and the clock', function (F
     'provider incomplete' => [new Facts('incomplete', true), AFSUB_T, 'incomplete', null, null],
     'active but unpaid' => [new Facts('active', false), AFSUB_T, 'incomplete', null, null],
     'active and paid' => [new Facts('active', true), AFSUB_T, 'active', null, null],
+    'active, paid through later' => [new Facts('active', true, paidThrough: '2026-12-11T00:00:00.000Z'), AFSUB_T, 'active', '2026-12-11T00:00:00.000Z', null],
+    'active, paid through passed' => [new Facts('active', true, paidThrough: '2026-12-09T00:00:00.000Z'), AFSUB_T, 'ended', null, '2026-12-09T00:00:00.000Z'],
+    'canceling, paid ends first' => [new Facts('active', true, true, '2027-01-06T09:59:00.000Z', paidThrough: '2026-12-11T00:00:00.000Z'), AFSUB_T, 'canceled',
+        '2026-12-11T00:00:00.000Z', null],
     'canceled at period end, before' => [new Facts('active', true, true, '2027-01-06T09:59:00.000Z'), AFSUB_T, 'canceled', '2027-01-06T09:59:00.000Z', null],
     'canceled at period end, after' => [new Facts('active', true, true, '2027-01-06T09:59:00.000Z'), '2027-01-06T09:59:00.000Z', 'ended', null,
         '2027-01-06T09:59:00.000Z'],
@@ -124,5 +128,8 @@ it('reads settings within safe bounds and fails closed on unknown values', funct
         'orders' => ['method_code' => 'Card!'], 'connections' => ['test' => ' c1 ', 'live' => '']]);
 
     expect([$s->graceDays, $s->withdrawalDays, $s->withdrawalTextVersion, $s->taxRateBp, $s->taxCode, $s->methodCode])->toBe([90, 14, '1', null, null, 'card'])
-        ->and([$s->connectionFor('test'), $s->connectionFor('live'), $s->connectionFor('staging')])->toBe(['c1', null, null]);
+        ->and([$s->connectionFor('test'), $s->connectionFor('live'), $s->connectionFor('staging')])->toBe(['c1', null, null])
+        ->and([$s->grantOn, $s->renewalWaitHours, $s->checkoutTtlMinutes])->toBe(['paid', 24, 1440])
+        ->and(Settings::fromConfig(['upgrade' => ['grant_on' => 'Immediate']])->grantOn)->toBe('paid')
+        ->and(Settings::fromConfig(['upgrade' => ['grant_on' => 'immediate'], 'renewal_wait_hours' => 0])->renewalWaitHours)->toBe(0);
 });

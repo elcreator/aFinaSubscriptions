@@ -19,6 +19,7 @@ use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
 use Elcreator\aFinaSubscriptions\SCommerce\SCommercePeriodOrders;
+use Elcreator\aFinaSubscriptions\Subscriptions\Checkouts;
 use Elcreator\aFinaSubscriptions\Subscriptions\StateApplier;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Subscriptions\Subscriptions;
@@ -58,6 +59,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
         $this->app->singleton(SubscriptionStore::class);
         $this->app->singleton(Consents::class);
         $this->app->singleton(Members::class);
+        $this->app->singleton(Checkouts::class);
 
         if (!$this->app->bound(PeriodOrders::class)) {
             $this->app->singleton(PeriodOrders::class, static fn ($app) => self::orders($app));
@@ -68,7 +70,8 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             Outbox::assertJoins($app->make(EventPublisher::class));
 
             return new StateApplier($app->make(PriceRefs::class), $app->make(SubscriptionStore::class), $app->make(Members::class),
-                $app->make(PeriodSettler::class), $app->make(Settings::class), $app->make(Clock::class));
+                $app->make(PeriodSettler::class), $app->make(Settings::class), $app->make(Clock::class), $app->make(PlanCatalog::class),
+                $app->make(Checkouts::class));
         });
         $this->app->singleton(Subscriptions::class, static fn ($app) => new Subscriptions(
             $app->make(PlanCatalog::class),
@@ -79,6 +82,8 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             $app->make(Clock::class),
             static fn () => $app->make(RecurringPayments::class),
             static fn () => $app->make(ConnectionRepository::class),
+            $app->make(Members::class),
+            $app->make(Checkouts::class),
         ));
         $this->app->singleton(Ticker::class, static fn ($app) => new Ticker(
             $app->make(StateApplier::class),

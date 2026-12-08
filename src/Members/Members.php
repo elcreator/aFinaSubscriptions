@@ -11,8 +11,8 @@ use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Illuminate\Support\Facades\DB;
 
 /**
- * A member's level from subscriptions (afsub_members): the highest level among their subscriptions that give
- * access, and whether that access hangs on a grace period. sync() publishes MembershipLevelChanged when either
+ * A member's level from subscriptions (afsub_members): the highest level paid for among their subscriptions that
+ * give access, and whether that access hangs on a grace period. sync() publishes MembershipLevelChanged when either
  * changes, numbered by the member's own revision, in the caller's transaction.
  *
  * The member row is the first lock of every write about a subscriber; subscription rows come after it.
@@ -71,7 +71,7 @@ final class Members
             'revision' => $revision,
             'changed_at' => $changedAt,
             'subscription_id' => $about?->uuid,
-            'plan_code' => $about?->plan_code,
+            'plan_code' => $about?->granted_plan_code ?? $about?->plan_code,
             'access_until' => $source === null ? null : self::accessUntil($source),
         ], $causationId);
 
@@ -93,7 +93,8 @@ final class Members
         $rank = 0;
 
         foreach ($this->subscriptions->forUser($environment, $userId, true) as $row) {
-            $plan = $this->plans->get($row->plan_code);
+            // The level paid for, which with upgrade.grant_on = paid may lag behind the provider's plan.
+            $plan = $this->plans->get($row->granted_plan_code);
 
             if ($plan === null || !Status::grantsAccess((string) $row->status)) {
                 continue;
@@ -111,7 +112,7 @@ final class Members
             return [null, false, null];
         }
 
-        return [$this->plans->get($best->plan_code)->level, in_array($best->status, Status::DUNNING, true), $best];
+        return [$this->plans->get($best->granted_plan_code)->level, in_array($best->status, Status::DUNNING, true), $best];
     }
 
     private function reason(?string $previous, ?string $level, bool $pastDue, ?object $cause): string

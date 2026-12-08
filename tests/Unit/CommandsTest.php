@@ -156,3 +156,37 @@ it('has an English message for every refusal code the commands use', function ()
 
     expect($messages)->toHaveKeys(['refused_already_canceled', 'refused_not_cancelable', 'remedy_minimisation', 'remedy_config']);
 });
+
+it('opens one provider session for two forms of the same member, and refuses another plan while it is open', function () {
+    $first = afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(), 'https://site.example.test/ok', 'https://site.example.test/no', 'tab-1');
+    $second = afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(), 'https://site.example.test/ok', 'https://site.example.test/no', 'tab-2');
+
+    expect($second->subscriptionId)->toBe($first->subscriptionId)
+        ->and($second->redirectUrl)->toBe($first->redirectUrl)
+        ->and(array_column(afsubMock()->subscriptionCalls, 'method'))->toBe(['checkout'])
+        ->and(DB::table('afsub_subscriptions')->count())->toBe(1)
+        ->and(afsubRefusal(fn () => afsubCheckout('gold-monthly', 42, 'tab-3')))->toBe('checkout_open')
+        ->and(afsubCheckout('gold-monthly', 42, 'tab-3', 'live'))->toBeString();
+});
+
+it('lets a new checkout start once the open one expired, and none after the provider linked it', function () {
+    $first = afsubCheckout('silver-monthly', 42, 'tab-1');
+    $expires = DB::table('afsub_checkouts')->value('expires_at');
+    afsubAt('2026-12-07 09:57:00');
+
+    $before = afsubRefusal(fn () => afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', '2026-12-07T09:56:00.000Z'),
+        'https://site.example.test/ok', 'https://site.example.test/no', 'tab-2'));
+    afsubAt('2026-12-07 10:00:00');
+    $after = afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', '2026-12-07T09:59:00.000Z'),
+        'https://site.example.test/ok', 'https://site.example.test/no', 'tab-3')->subscriptionId;
+    afsubWebhook('evt_sub_1', 'subscription.updated', afsubState($after, ['price' => 'price_gold_m', 'occurred_at' => '2026-12-07T09:59:30.000Z']));
+    afsubDeliver();
+
+    expect($expires)->toBe('2026-12-07T10:00:00.000Z')
+        ->and($before)->toBe('checkout_open')
+        ->and($after)->not->toBe($first)
+        ->and(array_column(afsubMock()->subscriptionCalls, 'method'))->toBe(['checkout', 'checkout'])
+        ->and(DB::table('afsub_checkouts')->value('subscription_id'))->toBeNull()
+        ->and(afsubRefusal(fn () => afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', '2026-12-07T09:59:00.000Z'),
+            'https://site.example.test/ok', 'https://site.example.test/no', 'tab-4')))->toBe('already_subscribed');
+});
