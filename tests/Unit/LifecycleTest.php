@@ -519,6 +519,36 @@ it('holds a failed invoice of a subscription not linked yet and opens the grace 
         ->and(DB::table('afsub_failures')->count())->toBe(0);
 });
 
+it('drops held failures an active state ended when it links, and keeps the later ones for the next grace window', function () {
+    $uuid = afsubCheckout();
+    afsubWebhook('evt_in_1', 'invoice.paid', afsubInvoice('in_1', null));
+    $failure = static fn (string $id, string $at) => afsubWebhook($id, 'invoice.payment_failed', ['payment_id' => 'pi_' . $id, 'invoice_id' => 'in_' . $id,
+        'subscription_id' => 'sub_1', 'attempt' => 1, 'failure_code' => 'card_declined', 'occurred_at' => $at]);
+    afsubAt('2026-12-20 10:00:00');
+    $failure('f0', '2026-12-20T09:59:00.000Z');
+    afsubAt('2027-01-06 10:00:00');
+    $failure('f1', '2027-01-06T09:59:00.000Z');
+    afsubDeliver();
+    $held = DB::table('afsub_failures')->count();
+
+    // The provider saw it active between the two failures (t0); that state reaches the site after both.
+    afsubWebhook('evt_sub_1', 'subscription.updated', afsubState($uuid, ['period_start' => AFSUB_PERIOD_END, 'period_end' => '2027-02-06T09:59:00.000Z',
+        'occurred_at' => '2027-01-06T09:00:00.000Z']));
+    afsubDeliver();
+    $linked = afsubRow($uuid);
+
+    afsubAt('2027-01-08 10:00:00');
+    afsubWebhook('evt_sub_2', 'subscription.updated', afsubState($uuid, ['status' => 'past_due', 'period_start' => AFSUB_PERIOD_END,
+        'period_end' => '2027-02-06T09:59:00.000Z', 'occurred_at' => '2027-01-08T09:59:00.000Z']));
+    afsubDeliver();
+
+    expect($held)->toBe(2)
+        ->and($linked)->toMatchObject(['provider_status' => 'active', 'failing_since' => '2027-01-06T09:59:00.000Z', 'past_due_since' => null])
+        ->and(afsubRow($uuid))->toMatchObject(['status' => 'past_due', 'past_due_since' => '2027-01-06T09:59:00.000Z',
+            'grace_until' => '2027-01-13T09:59:00.000Z'])
+        ->and(DB::table('afsub_failures')->count())->toBe(0);
+});
+
 it('treats a period without an end as unbounded: an open-ended run takes later periods and one joining it opens it', function () {
     $uuid = afsubCheckout();
     $row = afsubRow($uuid);

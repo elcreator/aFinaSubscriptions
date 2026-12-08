@@ -66,9 +66,16 @@ final class StateApplier
                 return ['skipped' => 'stale', 'revision' => (int) $row->kernel_revision];
             }
 
-            $row = $this->applyHeldFailures($row, $connectionId, $ref);
-            $environment = (string) $row->environment;
             $status = (string) $p['status'];
+            $observedAt = (string) $p['observed_at'];
+
+            // An active state ends the failures observed before it; later ones start the next series.
+            if ($status === SubscriptionContract::ACTIVE && $row->failing_since !== null && strcmp((string) $row->failing_since, $observedAt) <= 0) {
+                $row = $this->store->update($row, ['failing_since' => null]);
+            }
+
+            $row = $this->applyHeldFailures($row, $connectionId, $ref, $status === SubscriptionContract::ACTIVE ? $observedAt : null);
+            $environment = (string) $row->environment;
             $plan = $this->prices->planFor((string) $p['price_ref'], $connectionId, $environment);
             $pending = is_array($p['pending_change'] ?? null) ? $p['pending_change'] : null;
             $pendingPlan = $pending === null ? null : $this->prices->planFor((string) $pending['price_ref'], $connectionId, $environment);
@@ -216,14 +223,19 @@ final class StateApplier
         return $this->store->update($row, $changes);
     }
 
-    /** Applies and removes the failures held for a provider subscription before it was linked to the locked row. */
-    private function applyHeldFailures(object $row, string $connectionId, string $subscriptionRef): object
+    /**
+     * Applies and removes the failures held for a provider subscription before it was linked to the locked row. With
+     * $after (an active observation), failures up to it are only removed: that recovery ended them.
+     */
+    private function applyHeldFailures(object $row, string $connectionId, string $subscriptionRef, ?string $after = null): object
     {
         $held = DB::table(self::FAILURES)->where('connection_id', $connectionId)->where('subscription_ref', $subscriptionRef)
             ->orderBy('failed_at')->lockForUpdate()->get();
 
         foreach ($held as $failure) {
-            $row = $this->failed($row, (string) $failure->failed_at);
+            if ($after === null || strcmp((string) $failure->failed_at, $after) > 0) {
+                $row = $this->failed($row, (string) $failure->failed_at);
+            }
         }
 
         if ($held->isNotEmpty()) {
@@ -313,7 +325,8 @@ final class StateApplier
         $failing = $row->failing_since;
 
         return match ($status) {
-            SubscriptionContract::ACTIVE => [null, null, null],
+            // Failures observed after this active state (kept by changed()) open the next grace window.
+            SubscriptionContract::ACTIVE => [null, null, $failing !== null && strcmp((string) $failing, $observedAt) > 0 ? $failing : null],
             SubscriptionContract::PAST_DUE => (function () use ($row, $observedAt, $failing) {
                 $since = Time::earliest($row->provider_status === SubscriptionContract::PAST_DUE && $row->past_due_since !== null
                     ? $row->past_due_since : $observedAt, $failing);

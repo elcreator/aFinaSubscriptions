@@ -125,10 +125,7 @@ final class Subscriptions
                 }
 
                 // Ended here, but the provider can still bill it (only its dunning ends billing): a second one would bill twice.
-                // A cancel at the period end stops billing once that end passed.
-                $stopped = (bool) $other->cancel_at_period_end && $other->current_period_end !== null && strcmp($now, (string) $other->current_period_end) >= 0;
-
-                if ($other->subscription_ref !== null && $other->provider_status !== null && $other->provider_status !== SubscriptionContract::CANCELED && !$stopped) {
+                if (self::canStillBill($other, $now)) {
                     throw new SubscriptionRefused('billing_active');
                 }
             }
@@ -239,7 +236,17 @@ final class Subscriptions
         $row = $this->linked($subscriptionId);
         $allowed = $atPeriodEnd ? [Status::ACTIVE] : [Status::ACTIVE, Status::CANCELED, Status::PAST_DUE, Status::INCOMPLETE];
 
-        if (!in_array($row->status, $allowed, true)) {
+        if ($row->status === Status::ENDED && self::canStillBill($row, $this->clock->now())) {
+            // Ended here while the provider still bills it: the member may stop that billing, now or (while the
+            // provider reports it active) at its period end.
+            if ($atPeriodEnd && (bool) $row->cancel_at_period_end) {
+                throw new SubscriptionRefused('already_canceled');
+            }
+
+            if ($atPeriodEnd && $row->provider_status !== SubscriptionContract::ACTIVE) {
+                throw new SubscriptionRefused('not_cancelable');
+            }
+        } elseif (!in_array($row->status, $allowed, true)) {
             throw new SubscriptionRefused($row->status === Status::CANCELED ? 'already_canceled' : 'not_cancelable');
         }
 
@@ -301,6 +308,14 @@ final class Subscriptions
             || strcmp($consent->acceptedAt, Time::addMinutes($now, -self::CONSENT_MAX_AGE_MINUTES)) < 0) {
             throw new SubscriptionRefused('invalid_consent_time');
         }
+    }
+
+    /** The provider can still bill it: linked, not canceled there, and no cancel at a period end that has passed. */
+    private static function canStillBill(object $row, string $now): bool
+    {
+        $stopped = (bool) $row->cancel_at_period_end && $row->current_period_end !== null && strcmp($now, (string) $row->current_period_end) >= 0;
+
+        return $row->subscription_ref !== null && $row->provider_status !== null && $row->provider_status !== SubscriptionContract::CANCELED && !$stopped;
     }
 
     private function linked(string $subscriptionId): object

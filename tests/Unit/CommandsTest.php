@@ -284,3 +284,29 @@ it('refuses a new checkout while the provider can still bill a subscription that
         ->and($new)->not->toBe($uuid)
         ->and(afsubRow($new)->status)->toBe('incomplete');
 });
+
+it('lets the member cancel a subscription that ended here while the provider still bills it', function () {
+    $uuid = afsubActive();
+    afsubAt('2027-01-06 10:00:00');
+    afsubWebhook('evt_sub_2', 'subscription.updated', afsubState($uuid, ['status' => 'past_due', 'occurred_at' => '2027-01-06T09:59:10.000Z']));
+    afsubDeliver();
+    afsubAt('2027-01-13 10:00:00');
+    $this->app->make(Elcreator\aFinaSubscriptions\Ticker::class)->run();
+    $ended = afsubRow($uuid);
+    $checkout = static fn (string $intent) => afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', '2027-01-13T09:59:00.000Z'),
+        'https://site.example.test/ok', 'https://site.example.test/no', $intent);
+    $before = afsubRefusal(fn () => $checkout('again-1'));
+    // Past due at the provider: nothing to stop at a period end.
+    $atPeriodEnd = afsubRefusal(fn () => afsubSubscriptions()->cancel($uuid, true, 'u'));
+
+    $result = afsubSubscriptions()->cancel($uuid, false, 'u');
+    afsubDeliver();
+    $new = $checkout('again-2')->subscriptionId;
+
+    expect($ended)->toMatchObject(['status' => 'ended', 'provider_status' => 'past_due'])
+        ->and([$before, $atPeriodEnd])->toBe(['billing_active', 'not_cancelable'])
+        ->and($result->action)->toBe(Elcreator\aFinaSubscriptions\Subscriptions\CommandResult::CANCEL_NOW)
+        ->and(afsubRow($uuid))->toMatchObject(['status' => 'ended', 'provider_status' => 'canceled'])
+        ->and(afsubRefusal(fn () => afsubSubscriptions()->cancel($uuid, false, 'u')))->toBe('not_cancelable')
+        ->and($new)->not->toBe($uuid);
+});
