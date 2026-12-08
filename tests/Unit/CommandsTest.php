@@ -310,3 +310,30 @@ it('lets the member cancel a subscription that ended here while the provider sti
         ->and(afsubRefusal(fn () => afsubSubscriptions()->cancel($uuid, false, 'u')))->toBe('not_cancelable')
         ->and($new)->not->toBe($uuid);
 });
+
+it('lets the member stop at the period end a subscription that ended here while the provider reports it active', function () {
+    $uuid = afsubActive();
+    afsubAt('2027-01-06 10:00:00');
+    afsubWebhook('evt_sub_2', 'subscription.updated', afsubState($uuid, ['status' => 'past_due', 'occurred_at' => '2027-01-06T09:59:10.000Z']));
+    afsubDeliver();
+    afsubAt('2027-01-13 10:00:00');
+    $this->app->make(Elcreator\aFinaSubscriptions\Ticker::class)->run();
+    // Active again at the provider for the next period, which the site never got paid for.
+    afsubWebhook('evt_sub_3', 'subscription.updated', afsubState($uuid, ['period_start' => AFSUB_PERIOD_END, 'period_end' => '2027-02-06T09:59:00.000Z',
+        'occurred_at' => '2027-01-13T10:00:00.000Z']));
+    afsubDeliver();
+    afsubMock()->subscriptions['sub_1'] = new Elcreator\aFina\Finance\Data\SubscriptionState('sub_1', 'active', '2027-01-13T10:00:00.000Z', 'prod_silver',
+        'price_silver_m', AFSUB_PERIOD_END, '2027-02-06T09:59:00.000Z', false, null, null, 'cus_1', $uuid);
+    $ended = afsubRow($uuid);
+
+    afsubSubscriptions()->cancel($uuid, true, 'u');
+    $call = afsubMock()->subscriptionCalls[array_key_last(afsubMock()->subscriptionCalls)];
+    afsubDeliver();
+
+    expect($ended)->toMatchObject(['status' => 'ended', 'provider_status' => 'active', 'cancel_at_period_end' => 0])
+        ->and([$call['method'], $call['request']['at_period_end']])->toBe(['cancel', true])
+        ->and(afsubRow($uuid))->toMatchObject(['status' => 'ended', 'provider_status' => 'active', 'cancel_at_period_end' => 1])
+        ->and(afsubRefusal(fn () => afsubSubscriptions()->cancel($uuid, true, 'u')))->toBe('already_canceled')
+        ->and(afsubRefusal(fn () => afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', '2027-01-13T09:59:00.000Z'),
+            'https://site.example.test/ok', 'https://site.example.test/no', 'again-1')))->toBe('billing_active');
+});

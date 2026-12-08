@@ -112,7 +112,7 @@ The status is derived from the newest provider state (by kernel `revision`), the
 
 `trialing` is reserved: the kernel does not report trials yet.
 
-The grace window (`grace_days`, 7 by default) is counted from the first failed attempt. A failed invoice of a subscription that is not linked yet is held in `afsub_failures` and applied when the subscription is linked, so the window still opens at that attempt. When the subscription is linked by an active state, the held failures observed up to that state are dropped, because that recovery ended them; later ones open the next window.
+The grace window (`grace_days`, 7 by default) is counted from the first failed attempt. A failed invoice of a subscription that is not linked yet is held in `afsub_failures` and applied with the subscription's first provider state, so the window still opens at that attempt. When that state is active, the held failures observed up to that state are dropped, because that recovery ended them; later ones open the next window.
 
 **Only the provider ends billing.** The package never asks the provider to cancel a subscription because a payment failed.
 - When the grace window runs out, the tick ends **access** locally: the status becomes `ended`, the level is removed (`grace_expired`) and no further allowance is granted. The provider is not called.

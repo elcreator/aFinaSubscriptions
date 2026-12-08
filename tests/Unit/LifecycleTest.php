@@ -549,6 +549,36 @@ it('drops held failures an active state ended when it links, and keeps the later
         ->and(DB::table('afsub_failures')->count())->toBe(0);
 });
 
+it('keeps held failures for the first state when a payment links the subscription before any state', function () {
+    $uuid = afsubCheckout();
+    $failure = static fn (string $id, string $at) => afsubWebhook($id, 'invoice.payment_failed', ['payment_id' => 'pi_' . $id, 'invoice_id' => 'in_' . $id,
+        'subscription_id' => 'sub_1', 'attempt' => 1, 'failure_code' => 'card_declined', 'occurred_at' => $at]);
+    afsubAt('2026-12-20 10:00:00');
+    $failure('f0', '2026-12-20T09:59:00.000Z');
+    afsubAt('2027-01-06 10:00:00');
+    $failure('f1', '2027-01-06T09:59:00.000Z');
+    afsubDeliver();
+    // The first payment, with the local reference, reaches the site after both failures and links it.
+    afsubWebhook('evt_in_1', 'invoice.paid', afsubInvoice('in_1', $uuid));
+    afsubDeliver();
+    $paid = afsubRow($uuid);
+    $held = DB::table('afsub_failures')->count();
+
+    afsubWebhook('evt_sub_1', 'subscription.updated', afsubState($uuid, ['period_start' => AFSUB_PERIOD_END, 'period_end' => '2027-02-06T09:59:00.000Z',
+        'occurred_at' => '2027-01-06T09:00:00.000Z']));
+    afsubDeliver();
+    afsubAt('2027-01-08 10:00:00');
+    afsubWebhook('evt_sub_2', 'subscription.updated', afsubState($uuid, ['status' => 'past_due', 'period_start' => AFSUB_PERIOD_END,
+        'period_end' => '2027-02-06T09:59:00.000Z', 'occurred_at' => '2027-01-08T09:59:00.000Z']));
+    afsubDeliver();
+
+    expect($paid)->toMatchObject(['subscription_ref' => 'sub_1', 'failing_since' => null])
+        ->and($held)->toBe(2)
+        ->and(afsubRow($uuid))->toMatchObject(['status' => 'past_due', 'past_due_since' => '2027-01-06T09:59:00.000Z',
+            'grace_until' => '2027-01-13T09:59:00.000Z'])
+        ->and(DB::table('afsub_failures')->count())->toBe(0);
+});
+
 it('treats a period without an end as unbounded: an open-ended run takes later periods and one joining it opens it', function () {
     $uuid = afsubCheckout();
     $row = afsubRow($uuid);

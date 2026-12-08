@@ -152,7 +152,11 @@ final class StateApplier
                 $this->checkouts->release((int) $row->id);
             }
 
-            $row = $this->applyHeldFailures($row, (string) $event->connection_id, $ref);
+            // Before the first provider state, held failures wait for it: an active state ends those observed before it.
+            if ($row->provider_status !== null) {
+                $row = $this->applyHeldFailures($row, (string) $event->connection_id, $ref);
+            }
+
             [$row, $receipt] = $this->periods->settle($period, $row);
             $row = $this->rederive($row);
             $this->members->sync($member, (string) $p['paid_at'], $row, $event->event_id);
