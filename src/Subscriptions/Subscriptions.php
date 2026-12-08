@@ -5,6 +5,7 @@ namespace Elcreator\aFinaSubscriptions\Subscriptions;
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\SubscriptionResult;
@@ -121,6 +122,14 @@ final class Subscriptions
             foreach ($this->store->forUser($environment, $user, true) as $other) {
                 if (Status::grantsAccess((string) $other->status) || ($other->status === Status::INCOMPLETE && $other->subscription_ref !== null)) {
                     throw new SubscriptionRefused('already_subscribed');
+                }
+
+                // Ended here, but the provider can still bill it (only its dunning ends billing): a second one would bill twice.
+                // A cancel at the period end stops billing once that end passed.
+                $stopped = (bool) $other->cancel_at_period_end && $other->current_period_end !== null && strcmp($now, (string) $other->current_period_end) >= 0;
+
+                if ($other->subscription_ref !== null && $other->provider_status !== null && $other->provider_status !== SubscriptionContract::CANCELED && !$stopped) {
+                    throw new SubscriptionRefused('billing_active');
                 }
             }
 

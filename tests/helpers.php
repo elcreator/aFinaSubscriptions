@@ -282,14 +282,6 @@ function afsubSeedRemote(string $localRef, string $price = 'price_silver_m', str
         false, null, $pending, 'cus_1', $localRef);
 }
 
-/** Sets the status the simulated provider reports for a subscription it holds. */
-function afsubRemoteStatus(string $status, string $subscription = 'sub_1'): void
-{
-    $s = afsubMock()->subscriptions[$subscription];
-    afsubMock()->subscriptions[$subscription] = new SubscriptionState($s->subscriptionRef, $status, $s->observedAt, $s->planRef, $s->priceRef,
-        $s->currentPeriodStart, $s->currentPeriodEnd, $s->cancelAtPeriodEnd, $s->canceledAt, $s->pendingChange, $s->customerRef, $s->localRef);
-}
-
 function afsubRow(string $uuid): object
 {
     return DB::table('afsub_subscriptions')->where('uuid', $uuid)->first();

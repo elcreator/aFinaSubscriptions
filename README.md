@@ -46,7 +46,7 @@ Use `Elcreator\aFinaSubscriptions\Subscriptions\Subscriptions` from the containe
 
 | Method | Does |
 |---|---|
-| `checkout($userId, $plan, $environment, WithdrawalConsent $consent, $successUrl, $cancelUrl, $intentKey)` | Opens the provider's checkout and returns `subscriptionId` and `redirectUrl`. The same intent key returns the same checkout while it is open. Once that checkout expired or the provider concluded it, the intent is spent: the same key passes the checks below again and, if allowed, opens a new checkout with a new provider key. A member has at most one open checkout per environment: another form for the same plan gets the same provider session, and one for another plan is refused with `checkout_open`. A checkout stays open until the provider links its subscription or it expires: at the later of `checkout.ttl_minutes` and the provider session's own expiry, when the provider reports one, because the kernel cannot expire a session early. `$userId` must be a valid `local_user_id` of the event contracts (`Events\UserId`: at most 10 digits), else `invalid_user`. |
+| `checkout($userId, $plan, $environment, WithdrawalConsent $consent, $successUrl, $cancelUrl, $intentKey)` | Opens the provider's checkout and returns `subscriptionId` and `redirectUrl`. The same intent key returns the same checkout while it is open. Once that checkout expired or the provider concluded it, the intent is spent: the same key passes the checks below again and, if allowed, opens a new checkout with a new provider key. A member has at most one open checkout per environment: another form for the same plan gets the same provider session, and one for another plan is refused with `checkout_open`. A checkout stays open until the provider links its subscription or it expires: at the later of `checkout.ttl_minutes` and the provider session's own expiry, when the provider reports one, because the kernel cannot expire a session early. A member whose earlier subscription ended here but can still be billed by the provider (provider status active, past_due or incomplete, and no cancel at a period end that has passed) is refused with `billing_active`, so the page can offer to pay the open invoice or update the payment method instead. `$userId` must be a valid `local_user_id` of the event contracts (`Events\UserId`: at most 10 digits), else `invalid_user`. |
 | `changePlan($subscriptionId, $plan, $actorId)` | **Upgrade** (a higher level, a longer interval, or a dearer plan): applied now, with the provider's proration. With `upgrade.grant_on = paid` (the default) the higher level is given only once the prorated invoice is settled; `immediate` gives it as soon as the provider reports the new price. **Downgrade**: scheduled at the provider for the period end; the lower level applies as soon as the provider reports it. Choosing the current plan drops a scheduled change. |
 | `cancel($subscriptionId, $atPeriodEnd, $actorId)`, `resume($subscriptionId, $actorId)` | Cancels, or takes back a cancellation at the period end. |
 | `forUser($environment, $userId)` | Lists the user's subscriptions, without any provider references. |
@@ -112,22 +112,17 @@ The status is derived from the newest provider state (by kernel `revision`), the
 
 `trialing` is reserved: the kernel does not report trials yet.
 
-The grace window (`grace_days`, 7 by default) is counted from the first failed attempt. A failed invoice of a subscription that is not linked yet is held in `afsub_failures` and applied when the subscription is linked, so the window still opens at that attempt. When the window runs out, the tick ends access and asks the provider once to end the subscription. If a newer paid state arrives before the provider took the cancel, the subscription comes back.
+The grace window (`grace_days`, 7 by default) is counted from the first failed attempt. A failed invoice of a subscription that is not linked yet is held in `afsub_failures` and applied when the subscription is linked, so the window still opens at that attempt.
 
-**Grace-end cancel and recoveries.** No database lock is held over a provider call, so the cancel is protected in three steps:
+**Only the provider ends billing.** The package never asks the provider to cancel a subscription because a payment failed.
+- When the grace window runs out, the tick ends **access** locally: the status becomes `ended`, the level is removed (`grace_expired`) and no further allowance is granted. The provider is not called.
+- The provider's own dunning ends billing. When it gives up and cancels the subscription, the package records that from the provider's state as usual.
+- A payment that arrives later is a normal recovery. The paid period restores access once the provider reports the subscription active, and that period's allowance is granted.
+- If the provider cancels before the grace window ends, access stays in `grace` until the window closes.
 
-1. **Claim.** Under the subscription's locks, the tick writes a claim (`grace_cancel_claim`, `grace_cancel_claimed_at`). A recovery applied while the claim stands (a paid period, or the provider reporting the subscription active) is still recorded, and it marks the claim `superseded`.
-2. **Re-read.** Right before the cancel, the tick reads the subscription from the provider. If it is no longer past due, nothing is sent and the claim is dropped.
-3. **Remediation.** A recovery can still land during the provider round trip, between the read and the cancel. If the provider took a cancel whose claim was superseded, or a payment arrives later for a subscription the grace-end cancel ended (paid at or after its `grace_until`), the money is not kept silently:
-   - the period gets `refund_status = refund_due`, with `refund_reason` `recovered_after_grace_cancel` or `paid_after_grace_cancel`;
-   - such a period pays for no access and grants no allowance, so access stays ended;
-   - the string event `afsub.RecoveredAfterGraceCancel` is fired once per period, with metadata only: `period_id`, `subscription_id`, `environment`, `reason`, `grace_until` and `at`.
-
-R02, the refund execution, consumes `refund_due`; until it exists the flag stays, and the tick counts it (`refund_due`) and logs a warning.
-
-Allowances follow the same rule:
-- A period paid while a claim stands gets `allowance_pending`. Its `AllowanceGranted` is published only when the claim resolves without a refund (the provider no longer past due, the cancel rejected, or the claim stale). A `refund_due` period never grants it.
-- No grace-end cancel is asked once a payment from the start of the past-due window was accepted and kept. Such a payment is a recovery the provider has not reported yet. So an allowance published before a claim never needs taking back, and nothing publishes `AllowanceRevoked`, which is still only proposed.
+**Requirement: configure the provider's dunning to cancel after the final retry.** Otherwise a subscription whose payments keep failing stays billable at the provider indefinitely, and the member cannot start a new one (`billing_active`).
+- For Stripe Billing, set the subscription status for when all retries for a payment fail to cancel the subscription. This is in the Billing revenue-recovery (retries) settings of the Stripe Dashboard.
+- aFinaStripe (F09) should state this requirement too.
 
 How events are handled:
 
@@ -193,12 +188,11 @@ If the policy hides members the consumer needs, it fails permanently with `MINIM
 `php artisan afsub:tick` runs every minute through the aFina schedule. Each step is bounded and safe to repeat. The tick never charges. It:
 
 - lets deadlines pass;
-- ends subscriptions whose grace window ran out, and asks the provider to cancel them: claimed under the lock, re-read at the provider, then canceled (see *Grace-end cancel and recoveries*);
+- ends access for subscriptions whose grace window ran out, without calling the provider (only the provider's dunning ends billing);
 - reads back scheduled changes that are still shown after their time;
 - settles waiting periods;
 - re-applies allocations that the kernel still holds;
 - retries due `aFinaSubscriptions.ConsentRecorded` confirmations and counts those still undelivered (`unannounced`);
-- sends pending `afsub.RecoveredAfterGraceCancel` alerts and counts the periods waiting for a refund (`refund_due`);
 - purges consent evidence past its retention.
 
 ## Tests

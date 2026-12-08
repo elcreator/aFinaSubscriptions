@@ -252,3 +252,35 @@ it('refuses a user id the event contracts would refuse', function () {
         ->and(DB::table('afsub_subscriptions')->count())->toBe(0)
         ->and(afsubMock()->subscriptionCalls)->toBe([]);
 });
+
+it('refuses a new checkout while the provider can still bill a subscription that ended here', function () {
+    $uuid = afsubActive();
+    afsubAt('2027-01-06 10:00:00');
+    afsubWebhook('evt_sub_2', 'subscription.updated', afsubState($uuid, ['status' => 'past_due', 'occurred_at' => '2027-01-06T09:59:10.000Z']));
+    afsubDeliver();
+    afsubAt('2027-01-13 10:00:00');
+    $this->app->make(Elcreator\aFinaSubscriptions\Ticker::class)->run();
+    $checkout = static fn (string $intent, string $at) => afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', $at),
+        'https://site.example.test/ok', 'https://site.example.test/no', $intent);
+    $calls = count(afsubMock()->subscriptionCalls);
+
+    $pastDue = afsubRefusal(fn () => $checkout('again-1', '2027-01-13T09:59:00.000Z'));
+    // The provider reports it active again before the payment reached the site: still billed, still refused.
+    afsubWebhook('evt_sub_3', 'subscription.updated', afsubState($uuid, ['occurred_at' => '2027-01-13T10:00:00.000Z']));
+    afsubDeliver();
+    $active = afsubRow($uuid);
+    $stillBilled = afsubRefusal(fn () => $checkout('again-2', '2027-01-13T09:59:00.000Z'));
+    $callsAfter = count(afsubMock()->subscriptionCalls);
+
+    afsubAt('2027-01-20 10:00:00');
+    afsubWebhook('evt_sub_4', 'subscription.deleted', afsubState($uuid, ['status' => 'canceled', 'canceled_at' => '2027-01-20T09:59:00.000Z',
+        'occurred_at' => '2027-01-20T09:59:00.000Z']));
+    afsubDeliver();
+    $new = $checkout('again-3', '2027-01-20T09:59:00.000Z')->subscriptionId;
+
+    expect([$pastDue, $stillBilled])->toBe(['billing_active', 'billing_active'])
+        ->and($active)->toMatchObject(['status' => 'ended', 'provider_status' => 'active'])
+        ->and($callsAfter)->toBe($calls)
+        ->and($new)->not->toBe($uuid)
+        ->and(afsubRow($new)->status)->toBe('incomplete');
+});

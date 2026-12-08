@@ -16,7 +16,6 @@ use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Time;
 use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 
 /**
  * The single writer of subscription state: applies the kernel's subscription events and the passing of
@@ -32,8 +31,6 @@ use Illuminate\Support\Str;
 final class StateApplier
 {
     public const FAILURES = 'afsub_failures';
-    /** How long a grace-end cancel claim holds; one left by a process that stopped can be taken again after it. */
-    public const GRACE_CLAIM_MINUTES = 10;
 
     public function __construct(
         private PriceRefs $prices,
@@ -93,11 +90,6 @@ final class StateApplier
                 'failing_since' => $failing,
                 'past_due_since' => $pastDueSince,
                 'grace_until' => $graceUntil,
-                // A closed grace window lets the next one ask the provider to cancel again.
-                'cancel_requested_at' => $pastDueSince === null ? null : $row->cancel_requested_at,
-                // A recovery while the grace-end cancel is claimed: the claim no longer stands.
-                'grace_cancel_status' => $status === SubscriptionContract::ACTIVE && $row->grace_cancel_status === 'claimed'
-                    ? 'superseded' : $row->grace_cancel_status,
                 'kernel_revision' => $revision,
                 'observed_at' => (string) $p['observed_at'],
                 // The price names no plan, or two: no level until config or the mapping says which.
@@ -276,114 +268,6 @@ final class StateApplier
         }, 3);
     }
 
-    /**
-     * Claims the grace-end cancel of a subscription under its locks, when it still waits for one: ended while the
-     * provider still retries, the grace window run out, nothing asked yet, and no live claim. The claim is written
-     * before the locks are released, so a recovery applied during the provider call marks it superseded. Null when
-     * there is nothing to claim, e.g. a recovery was applied since the tick selected the row.
-     */
-    public function claimGraceCancel(int $id): ?object
-    {
-        $row = $this->store->find($id);
-
-        if ($row === null) {
-            return null;
-        }
-
-        return DB::transaction(function () use ($row) {
-            $this->members->lock((string) $row->environment, (string) $row->local_user_id);
-            $row = $this->store->lock((int) $row->id);
-            $now = $this->clock->now();
-            $live = $row->grace_cancel_claim !== null && $row->grace_cancel_claimed_at !== null
-                && strcmp($now, Time::addMinutes((string) $row->grace_cancel_claimed_at, self::GRACE_CLAIM_MINUTES)) < 0;
-
-            if (!$this->awaitsGraceCancel($row) || $live) {
-                return null;
-            }
-
-            return $this->store->update($row, ['grace_cancel_claim' => (string) Str::uuid(), 'grace_cancel_claimed_at' => $now,
-                'grace_cancel_status' => 'claimed']);
-        }, 3);
-    }
-
-    /** Drops a claim when nothing was sent (the provider no longer bills past due, or the call failed). */
-    public function releaseGraceCancel(object $claimed): void
-    {
-        DB::transaction(function () use ($claimed) {
-            $this->members->lock((string) $claimed->environment, (string) $claimed->local_user_id);
-            $row = $this->store->lock((int) $claimed->id);
-
-            if ($row->grace_cancel_claim === $claimed->grace_cancel_claim) {
-                $row = $this->store->update($row, ['grace_cancel_claim' => null, 'grace_cancel_claimed_at' => null,
-                    'grace_cancel_status' => $row->grace_cancel_status === 'claimed' ? null : $row->grace_cancel_status]);
-                $this->periods->grantPending($row);
-            }
-        }, 3);
-    }
-
-    /**
-     * Records the provider's answer to the grace-end cancel of a claim: `requested` (or `rejected`) while the row
-     * still waits for it in the same grace window; `superseded` when a recovery was applied meanwhile, in which case
-     * a cancel the provider took leaves the recovery's money refund_due and access ended; `stale` otherwise.
-     */
-    public function graceCancelAnswered(object $claimed, bool $rejected): string
-    {
-        $result = DB::transaction(function () use ($claimed, $rejected) {
-            $member = $this->members->lock((string) $claimed->environment, (string) $claimed->local_user_id);
-            $row = $this->store->lock((int) $claimed->id);
-            $window = (string) $claimed->grace_until;
-            $now = $this->clock->now();
-            $clear = ['grace_cancel_claim' => null, 'grace_cancel_claimed_at' => null];
-
-            if ($row->grace_cancel_claim !== $claimed->grace_cancel_claim) {
-                return 'stale';
-            }
-
-            if ($row->grace_cancel_status === 'superseded') {
-                if ($rejected) {
-                    $this->periods->grantPending($this->store->update($row, $clear));
-
-                    return 'superseded';
-                }
-
-                // The provider canceled after the subscription recovered: it stays ended, the money is due back.
-                $this->periods->flagRefunds((int) $row->id, $window, 'recovered_after_grace_cancel');
-                $row = $this->rederive($this->store->update($row, $clear + ['grace_cancel_status' => 'requested', 'grace_cancel_window' => $window,
-                    'cancel_requested_at' => $now]));
-                $this->members->sync($member, $now, $row, 'grace-cancel:' . $row->uuid . ':' . $window);
-
-                return 'superseded';
-            }
-
-            if (!$this->awaitsGraceCancel($row) || $row->grace_until !== $claimed->grace_until || $row->subscription_ref !== $claimed->subscription_ref) {
-                $this->periods->grantPending($this->store->update($row, $clear + ['grace_cancel_status' => null]));
-
-                return 'stale';
-            }
-
-            $row = $this->store->update($row, $clear + ['cancel_requested_at' => $now, 'grace_cancel_status' => $rejected ? 'rejected' : 'requested',
-                'grace_cancel_window' => $window, 'attention' => $rejected ? 'cancel_rejected' : $row->attention]);
-            $this->periods->grantPending($row);
-
-            return $rejected ? 'rejected' : 'requested';
-        }, 3);
-        $this->periods->alertRefunds();
-
-        return $result;
-    }
-
-    /**
-     * Ended while the provider still retries, the grace window run out, nothing asked yet, and no payment accepted
-     * since the subscription went past due: such a payment is a recovery the provider has not reported yet, and a
-     * cancel now would keep its money and its allowance without access.
-     */
-    private function awaitsGraceCancel(object $row): bool
-    {
-        return $row->status === Status::ENDED && $row->provider_status === SubscriptionContract::PAST_DUE && $row->cancel_requested_at === null
-            && $row->subscription_ref !== null && $row->grace_until !== null && strcmp($this->clock->now(), (string) $row->grace_until) >= 0
-            && !$this->periods->paidSince((int) $row->id, (string) ($row->past_due_since ?? $row->grace_until));
-    }
-
     /** Settles periods that waited for their subscription, once it is linked; e.g. from the tick. */
     public function settleWaiting(string $connectionId, string $subscriptionRef): int
     {
@@ -441,11 +325,10 @@ final class StateApplier
         };
     }
 
-    /** After a state transaction committed: hand out due consent confirmations and refund alerts. */
+    /** After a state transaction committed: hand out due consent confirmations. */
     private function afterCommit(int $subscriptionId): void
     {
         $this->consents->announce($subscriptionId);
-        $this->periods->alertRefunds();
     }
 
     private function rederive(object $row): object

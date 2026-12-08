@@ -15,6 +15,7 @@ return [
     'refused_invalid_consent_time' => 'The form expired. Reload the page and try again.',
     'refused_already_subscribed' => 'You already have a subscription. Change its plan instead.',
     'refused_intent_conflict' => 'This form was already used for another plan. Reload the page.',
+    'refused_billing_active' => 'The payment provider still bills your previous subscription. Pay its open invoice or update your payment method instead of starting a new one.',
     'refused_checkout_open' => 'A checkout for another plan is still open. Finish it or try again later.',
     'refused_not_found' => 'No such subscription.',
     'refused_not_linked' => 'The payment provider has not confirmed this subscription yet.',

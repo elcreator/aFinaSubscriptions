@@ -47,14 +47,7 @@ return new class extends Migration
                 $table->string('observed_at', 24)->nullable();
                 $table->unsignedBigInteger('revision')->default(1);
                 $table->string('attention', 64)->nullable();
-                $table->string('cancel_requested_at', 24)->nullable();
                 $table->string('reconciled_at', 24)->nullable();
-                // The grace-end cancel: a claim taken under the locks before the provider call, and its outcome
-                // (claimed, superseded by a recovery, requested, rejected) with the grace window it was for.
-                $table->string('grace_cancel_claim', 36)->nullable();
-                $table->string('grace_cancel_claimed_at', 24)->nullable();
-                $table->string('grace_cancel_status', 16)->nullable();
-                $table->string('grace_cancel_window', 24)->nullable();
                 $table->timestamps();
                 $table->unique(['connection_id', 'subscription_ref']);
                 $table->unique(['environment', 'local_user_id', 'intent_key']);
@@ -88,14 +81,7 @@ return new class extends Migration
                 $table->string('order_id', 64)->nullable();
                 $table->string('allocation', 16)->nullable();
                 $table->string('event_id', 36);
-                // refund_due: money taken for a subscription the grace-end cancel ended; R02 refunds it. It pays for no access.
-                $table->string('refund_status', 16)->nullable();
-                $table->string('refund_reason', 32)->nullable();
-                $table->string('refund_alerted_at', 24)->nullable();
-                // Paid while a grace-end cancel was claimed: its allowance waits until the claim resolves without a refund.
-                $table->boolean('allowance_pending')->default(false);
                 $table->timestamps();
-                $table->index('refund_status');
                 $table->unique(['connection_id', 'invoice_ref']);
                 $table->index(['status', 'id']);
                 $table->index('subscription_id');
