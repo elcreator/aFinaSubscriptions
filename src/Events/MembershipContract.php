@@ -61,7 +61,7 @@ final class MembershipContract
 
         foreach ($payload as $member => $value) {
             $reason = match ((string) $member) {
-                'local_user_id' => is_string($value) && ctype_digit($value) && (int) $value > 0 && strlen($value) <= 10 ? null : 'must be a positive user id as digits',
+                'local_user_id' => UserId::valid($value) ? null : 'must be a positive user id as digits',
                 'environment' => in_array($value, ['live', 'test'], true) ? null : 'must be live or test',
                 'level', 'previous_level', 'plan_code' => is_string($value) && preg_match(PlanCatalog::CODE, $value) ? null : 'must be a lowercase code',
                 'past_due' => is_bool($value) ? null : 'must be a boolean',

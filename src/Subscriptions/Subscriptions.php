@@ -9,6 +9,7 @@ use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\SubscriptionResult;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
+use Elcreator\aFinaSubscriptions\Events\UserId;
 use Elcreator\aFinaSubscriptions\Members\Members;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
@@ -63,7 +64,8 @@ final class Subscriptions
     {
         $this->enabled();
 
-        if ($userId <= 0) {
+        // The same id the events carry: one they would refuse never opens a checkout.
+        if (!UserId::valid((string) $userId)) {
             throw new SubscriptionRefused('invalid_user');
         }
 
@@ -146,7 +148,7 @@ final class Subscriptions
         $expires = $answer->evidence['expires_at'] ?? null;
 
         if (is_string($expires) && Time::valid($expires)) {
-            $this->checkouts->expireBy((int) $row->id, Time::canonical($expires));
+            $this->checkouts->extendTo((int) $row->id, Time::canonical($expires));
         }
 
         if ($answer->status === OutcomeStatus::REJECTED) {

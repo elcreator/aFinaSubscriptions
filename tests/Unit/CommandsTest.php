@@ -223,3 +223,32 @@ it('never reuses the intent of a concluded subscription: refused while it gives 
         ->and($new)->not->toBe($uuid)
         ->and(afsubRow($new))->toMatchObject(['status' => 'incomplete', 'plan_code' => 'gold-monthly', 'intent_key' => 'form-1']);
 });
+
+it('keeps a checkout open until the provider session expires when that is later than the ttl', function () {
+    $first = afsubCheckout('silver-monthly', 42, 'tab-1');
+    $checkouts = $this->app->make(Elcreator\aFinaSubscriptions\Subscriptions\Checkouts::class);
+    // The provider reports its session open a day longer; an earlier report never shortens the ttl.
+    $checkouts->extendTo((int) afsubRow($first)->id, '2026-12-08T10:00:00.000Z');
+    $checkouts->extendTo((int) afsubRow($first)->id, '2026-12-06T12:00:00.000Z');
+    $expires = DB::table('afsub_checkouts')->value('expires_at');
+    $other = static fn (string $at) => afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', $at),
+        'https://site.example.test/ok', 'https://site.example.test/no', 'tab-2');
+
+    afsubAt('2026-12-07 10:00:00');
+    $afterTtl = afsubRefusal(fn () => $other('2026-12-07T09:59:00.000Z'));
+    afsubAt('2026-12-08 10:00:00');
+    $afterProvider = $other('2026-12-08T09:59:00.000Z')->subscriptionId;
+
+    expect($expires)->toBe('2026-12-08T10:00:00.000Z')
+        ->and($afterTtl)->toBe('checkout_open')
+        ->and($afterProvider)->not->toBe($first);
+});
+
+it('refuses a user id the event contracts would refuse', function () {
+    expect(afsubRefusal(fn () => afsubCheckout('silver-monthly', 12345678901)))->toBe('invalid_user')
+        ->and(afsubRefusal(fn () => afsubCheckout('silver-monthly', -1)))->toBe('invalid_user')
+        ->and(Elcreator\aFinaSubscriptions\Events\AllowanceContract::errors(['local_user_id' => '12345678901']))->toHaveKey('/local_user_id')
+        ->and(Elcreator\aFinaSubscriptions\Events\MembershipContract::errors(['local_user_id' => '12345678901']))->toHaveKey('/local_user_id')
+        ->and(DB::table('afsub_subscriptions')->count())->toBe(0)
+        ->and(afsubMock()->subscriptionCalls)->toBe([]);
+});

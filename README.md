@@ -46,7 +46,7 @@ Use `Elcreator\aFinaSubscriptions\Subscriptions\Subscriptions` from the containe
 
 | Method | Does |
 |---|---|
-| `checkout($userId, $plan, $environment, WithdrawalConsent $consent, $successUrl, $cancelUrl, $intentKey)` | Opens the provider's checkout and returns `subscriptionId` and `redirectUrl`. The same intent key returns the same checkout while it is open. Once that checkout expired or the provider concluded it, the intent is spent: the same key passes the checks below again and, if allowed, opens a new checkout with a new provider key. A member has at most one open checkout per environment: another form for the same plan gets the same provider session, and one for another plan is refused with `checkout_open`. A checkout stays open until the provider links its subscription or it expires (`checkout.ttl_minutes`, or the provider session's own expiry when the provider reports one). |
+| `checkout($userId, $plan, $environment, WithdrawalConsent $consent, $successUrl, $cancelUrl, $intentKey)` | Opens the provider's checkout and returns `subscriptionId` and `redirectUrl`. The same intent key returns the same checkout while it is open. Once that checkout expired or the provider concluded it, the intent is spent: the same key passes the checks below again and, if allowed, opens a new checkout with a new provider key. A member has at most one open checkout per environment: another form for the same plan gets the same provider session, and one for another plan is refused with `checkout_open`. A checkout stays open until the provider links its subscription or it expires: at the later of `checkout.ttl_minutes` and the provider session's own expiry, when the provider reports one, because the kernel cannot expire a session early. `$userId` must be a valid `local_user_id` of the event contracts (`Events\UserId`: at most 10 digits), else `invalid_user`. |
 | `changePlan($subscriptionId, $plan, $actorId)` | **Upgrade** (a higher level, a longer interval, or a dearer plan): applied now, with the provider's proration. With `upgrade.grant_on = paid` (the default) the higher level is given only once the prorated invoice is settled; `immediate` gives it as soon as the provider reports the new price. **Downgrade**: scheduled at the provider for the period end; the lower level applies as soon as the provider reports it. Choosing the current plan drops a scheduled change. |
 | `cancel($subscriptionId, $atPeriodEnd, $actorId)`, `resume($subscriptionId, $actorId)` | Cancels, or takes back a cancellation at the period end. |
 | `forUser($environment, $userId)` | Lists the user's subscriptions, without any provider references. |
@@ -99,7 +99,7 @@ Orders are the shop's accounting documents and the shop keeps them (LB-SK-ACCOUN
 
 Only the consumer of the kernel's events and the scheduled tick change the state. Each change runs in one transaction with the outbox, under locks taken in this order: member, then subscription, then period.
 
-The status is derived from the newest provider state (by kernel `revision`), the accepted periods and the clock. A provider that reports a subscription active does not by itself pay for it: access lasts as long as accepted periods cover it. Coverage is contiguous: it runs from the provider's current period through the accepted periods that follow without a gap, and stops at the first period that is missing or was not accepted. An accepted period after such a gap pays for access only once the provider's current period reaches it. After the last accepted period ends, access waits `renewal_wait_hours` (24 by default) for the renewal invoice; a renewal that arrived and was not accepted ends access at that period end.
+The status is derived from the newest provider state (by kernel `revision`), the accepted periods and the clock. A provider that reports a subscription active does not by itself pay for it: access lasts as long as accepted periods cover it. Coverage is contiguous: it runs from the provider's current period through the accepted periods that follow without a gap, and stops at the first period that is missing or was not accepted. An accepted period after such a gap pays for access only once the provider's current period reaches it. A period without an end, when the provider names no current period end either, is open-ended: its run takes every later period. After the last accepted period ends, access waits `renewal_wait_hours` (24 by default) for the renewal invoice; a renewal that arrived and was not accepted ends access at that period end.
 
 | status | when | access |
 |---|---|---|
@@ -123,7 +123,11 @@ The grace window (`grace_days`, 7 by default) is counted from the first failed a
    - such a period pays for no access and grants no allowance, so access stays ended;
    - the string event `afsub.RecoveredAfterGraceCancel` is fired once per period, with metadata only: `period_id`, `subscription_id`, `environment`, `reason`, `grace_until` and `at`.
 
-R02, the refund execution, consumes `refund_due`; until it exists the flag stays, and the tick counts it (`refund_due`) and logs a warning. An allowance already granted for a recovery that is later overtaken is not revoked (`AllowanceRevoked` is only proposed).
+R02, the refund execution, consumes `refund_due`; until it exists the flag stays, and the tick counts it (`refund_due`) and logs a warning.
+
+Allowances follow the same rule:
+- A period paid while a claim stands gets `allowance_pending`. Its `AllowanceGranted` is published only when the claim resolves without a refund (the provider no longer past due, the cancel rejected, or the claim stale). A `refund_due` period never grants it.
+- No grace-end cancel is asked once a payment from the start of the past-due window was accepted and kept. Such a payment is a recovery the provider has not reported yet. So an allowance published before a claim never needs taking back, and nothing publishes `AllowanceRevoked`, which is still only proposed.
 
 How events are handled:
 

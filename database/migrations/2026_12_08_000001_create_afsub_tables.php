@@ -92,6 +92,8 @@ return new class extends Migration
                 $table->string('refund_status', 16)->nullable();
                 $table->string('refund_reason', 32)->nullable();
                 $table->string('refund_alerted_at', 24)->nullable();
+                // Paid while a grace-end cancel was claimed: its allowance waits until the claim resolves without a refund.
+                $table->boolean('allowance_pending')->default(false);
                 $table->timestamps();
                 $table->index('refund_status');
                 $table->unique(['connection_id', 'invoice_ref']);

@@ -586,9 +586,16 @@ it('records no grace-end cancel when the subscription recovered while the provid
     afsubMock()->nextSubscriptionOutcome = Elcreator\aFina\Finance\Data\OutcomeStatus::REJECTED;
 
     // The recovery lands after the claim while the provider's read still shows past due; the rejected cancel is not recorded.
-    $tick = afsubTickerWith(static fn () => afsubRecover($uuid, 'sub_1', 'in_2'))->run();
+    $during = [];
+    $tick = afsubTickerWith(static function () use ($uuid, &$during) {
+        afsubRecover($uuid, 'sub_1', 'in_2');
+        $during = [count(afsubEvents(AllowanceContract::TYPE)), (bool) DB::table('afsub_periods')->where('invoice_ref', 'in_2')->value('allowance_pending')];
+    })->run();
 
     expect([$tick['expired'], $tick['cancel_requested']])->toBe([1, 0])
+        ->and($during)->toBe([1, true])
+        ->and(afsubEvents(AllowanceContract::TYPE))->toHaveCount(2)
+        ->and((bool) DB::table('afsub_periods')->where('invoice_ref', 'in_2')->value('allowance_pending'))->toBeFalse()
         ->and(array_column(afsubMock()->subscriptionCalls, 'method'))->toContain('cancel')
         ->and(afsubRow($uuid))->toMatchObject(['status' => 'active', 'cancel_requested_at' => null, 'attention' => null,
             'grace_cancel_status' => 'superseded', 'grace_cancel_claim' => null])
@@ -651,6 +658,7 @@ it('sends no grace-end cancel when the provider read right before it shows the s
     })->run();
 
     expect([$tick['expired'], $tick['cancel_requested'], $tick['refund_due']])->toBe([1, 0, 0])
+        ->and(afsubEvents(AllowanceContract::TYPE))->toHaveCount(2)
         ->and(array_column(afsubMock()->subscriptionCalls, 'method'))->not->toContain('cancel')
         ->and(array_column(afsubMock()->subscriptionCalls, 'method'))->toContain('subscription')
         ->and(afsubRow($uuid))->toMatchObject(['status' => 'active', 'cancel_requested_at' => null, 'grace_cancel_status' => 'superseded',
@@ -670,6 +678,8 @@ it('marks the recovery a grace-end cancel overtook refund_due, alerts the operat
     expect([$tick['expired'], $tick['cancel_requested'], $tick['refund_due']])->toBe([1, 0, 1])
         ->and(array_column(afsubMock()->subscriptionCalls, 'method'))->toContain('cancel')
         ->and($period)->toMatchObject(['status' => 'allocated', 'refund_status' => 'refund_due', 'refund_reason' => 'recovered_after_grace_cancel'])
+        ->and((bool) $period->allowance_pending)->toBeFalse()
+        ->and(afsubEvents(AllowanceContract::TYPE))->toHaveCount(1)
         ->and($alerts->getArrayCopy())->toBe([['period_id' => $period->uuid, 'subscription_id' => $uuid, 'environment' => 'test',
             'reason' => 'recovered_after_grace_cancel', 'grace_until' => '2027-01-13T09:59:10.000Z', 'at' => '2027-01-13T10:00:00.000Z']])
         ->and(afsubRow($uuid))->toMatchObject(['status' => 'ended', 'provider_status' => 'canceled', 'grace_cancel_status' => 'requested',
@@ -717,4 +727,37 @@ it('holds a failed invoice of a subscription not linked yet and opens the grace 
         ->and(afsubRow($uuid))->toMatchObject(['status' => 'past_due', 'failing_since' => '2027-01-06T09:59:00.000Z',
             'past_due_since' => '2027-01-06T09:59:00.000Z', 'grace_until' => '2027-01-13T09:59:00.000Z'])
         ->and(DB::table('afsub_failures')->count())->toBe(0);
+});
+
+it('asks no grace-end cancel once a recovery payment is accepted while the provider still reports past due', function () {
+    $uuid = afsubGraceRunOut();
+    afsubWebhook('evt_in_2', 'invoice.paid', afsubInvoice('in_2', $uuid, ['billing_reason' => 'cycle', 'period_start' => AFSUB_PERIOD_END,
+        'period_end' => '2027-02-06T09:59:00.000Z', 'occurred_at' => '2027-01-13T09:59:30.000Z']));
+    afsubDeliver();
+
+    $tick = $this->app->make(Elcreator\aFinaSubscriptions\Ticker::class)->run();
+
+    expect([$tick['cancel_requested'], $tick['refund_due']])->toBe([0, 0])
+        ->and(array_column(afsubMock()->subscriptionCalls, 'method'))->not->toContain('cancel')
+        ->and(afsubRow($uuid))->toMatchObject(['provider_status' => 'past_due', 'grace_cancel_claim' => null, 'cancel_requested_at' => null])
+        ->and(afsubEvents(AllowanceContract::TYPE))->toHaveCount(2);
+});
+
+it('treats a period without an end as unbounded: an open-ended run takes later periods and one joining it opens it', function () {
+    $uuid = afsubCheckout();
+    $row = afsubRow($uuid);
+    $period = static fn (string $invoice, string $start, ?string $end, string $plan) => DB::table('afsub_periods')->insert([
+        'uuid' => (string) Illuminate\Support\Str::uuid(), 'environment' => 'test', 'connection_id' => $row->connection_id, 'invoice_ref' => $invoice,
+        'subscription_ref' => 'sub_1', 'subscription_id' => $row->id, 'billing_reason' => 'cycle', 'period_start' => $start, 'period_end' => $end,
+        'plan_code' => $plan, 'amount_minor' => 690, 'currency' => 'EUR', 'payment_id' => 'pi_' . $invoice, 'paid_at' => $start, 'status' => 'no_charge',
+        'event_id' => (string) Illuminate\Support\Str::uuid(), 'created_at' => AFSUB_NOW, 'updated_at' => AFSUB_NOW,
+    ]);
+    $period('in_a', '2026-11-06T09:59:00.000Z', AFSUB_PERIOD_START, 'silver-monthly');
+    $period('in_b', AFSUB_PERIOD_START, null, 'silver-monthly');
+    $period('in_c', '2027-03-06T09:59:00.000Z', '2027-04-06T09:59:00.000Z', 'gold-monthly');
+    $settler = $this->app->make(Elcreator\aFinaSubscriptions\Periods\PeriodSettler::class);
+
+    expect($settler->coverage($row))->toBe([true, null, false, 'gold-monthly'])
+        ->and($settler->coverage((object) ['id' => $row->id, 'current_period_start' => '2027-03-10T00:00:00.000Z', 'current_period_end' => null]))
+        ->toBe([true, null, false, 'gold-monthly']);
 });

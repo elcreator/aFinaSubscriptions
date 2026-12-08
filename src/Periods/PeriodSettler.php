@@ -110,7 +110,7 @@ final class PeriodSettler
      * Coverage is contiguous: accepted periods that touch or overlap form a run, and only the run of the provider's
      * current period counts (see currentRun(); the first run while no current period is known). It ends at the first
      * gap, so an accepted period after one that was not accepted pays for nothing until the provider's current period
-     * reaches it. A period without an end covers the provider's current period.
+     * reaches it. A period without an end covers the provider's current period; without that either, it is open-ended.
      *
      * @return array{0: bool, 1: ?string, 2: bool, 3: ?string}
      */
@@ -134,8 +134,9 @@ final class PeriodSettler
             $end = $end === null ? null : (string) $end;
             $last = count($runs) - 1;
 
-            if ($last >= 0 && $runs[$last]['end'] !== null && strcmp($start($period), $runs[$last]['end']) <= 0) {
-                $runs[$last]['end'] = $end === null ? $runs[$last]['end'] : max($runs[$last]['end'], $end);
+            // A null end is unbounded: an open-ended run takes every later period, and one joining it opens it.
+            if ($last >= 0 && ($runs[$last]['end'] === null || strcmp($start($period), $runs[$last]['end']) <= 0)) {
+                $runs[$last]['end'] = $end === null || $runs[$last]['end'] === null ? null : max($runs[$last]['end'], $end);
                 $runs[$last]['latest'] = $period;
             } else {
                 $runs[] = ['start' => $start($period), 'end' => $end, 'latest' => $period];
@@ -196,7 +197,36 @@ final class PeriodSettler
     public function flagRefunds(int $subscriptionId, string $since, string $reason): int
     {
         return DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->whereIn('status', self::ACCEPTED)->whereNull('refund_status')
-            ->where('paid_at', '>=', $since)->update(['refund_status' => self::REFUND_DUE, 'refund_reason' => $reason, 'updated_at' => Carbon::now()]);
+            ->where('paid_at', '>=', $since)->update(['refund_status' => self::REFUND_DUE, 'refund_reason' => $reason, 'allowance_pending' => false,
+                'updated_at' => Carbon::now()]);
+    }
+
+    /**
+     * Grants the allowances deferred while a grace-end cancel was claimed, once the claim resolved without a refund.
+     * Runs in the caller's transaction, after the subscription lock. Returns the kinds granted.
+     *
+     * @return list<string>
+     */
+    public function grantPending(object $subscription): array
+    {
+        $granted = [];
+        $periods = DB::table(self::TABLE)->where('subscription_id', $subscription->id)->where('allowance_pending', true)->whereNull('refund_status')
+            ->orderBy('id')->lockForUpdate()->get();
+
+        foreach ($periods as $period) {
+            $period = $this->write($period, ['allowance_pending' => false]);
+            $plan = $this->plans->get($period->plan_code);
+            $granted = [...$granted, ...($plan === null ? [] : $this->grant($period, $subscription, $plan))];
+        }
+
+        return $granted;
+    }
+
+    /** Whether a payment from $since on was accepted and is kept, e.g. a recovery after the subscription went past due. */
+    public function paidSince(int $subscriptionId, string $since): bool
+    {
+        return DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->whereIn('status', self::ACCEPTED)->whereNull('refund_status')
+            ->where('paid_at', '>=', $since)->exists();
     }
 
     /**
@@ -305,6 +335,9 @@ final class PeriodSettler
 
         if ($window !== null && strcmp((string) $period->paid_at, (string) $window) >= 0) {
             $changes += ['refund_status' => self::REFUND_DUE, 'refund_reason' => 'paid_after_grace_cancel'];
+        } elseif ($subscription->grace_cancel_status === 'claimed') {
+            // The cancel may still overtake this payment: its allowance waits for the claim (grantPending()).
+            $changes['allowance_pending'] = true;
         }
 
         $period = $this->write($period, $changes);
@@ -318,7 +351,7 @@ final class PeriodSettler
             // A payment while the grace-end cancel is claimed is a recovery: the claim no longer stands.
             'grace_cancel_status' => $subscription->grace_cancel_status === 'claimed' ? 'superseded' : $subscription->grace_cancel_status,
         ]);
-        $granted = ($period->refund_status ?? null) === null ? $this->grant($period, $subscription, $plan) : [];
+        $granted = ($period->refund_status ?? null) === null && !($changes['allowance_pending'] ?? false) ? $this->grant($period, $subscription, $plan) : [];
 
         return [$subscription, array_filter(['period' => $period->status, 'order_id' => $period->order_id, 'allowances' => $granted ?: null])];
     }

@@ -7,8 +7,8 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Open checkouts (afsub_checkouts): at most one per member and environment, so two forms never open two
- * provider sessions. A checkout is open until it expires or the provider links its subscription. Locked after
- * the member row.
+ * provider sessions. A checkout is open until it expires (the later of `checkout.ttl_minutes` and the provider
+ * session's expiry) or the provider links its subscription. Locked after the member row.
  */
 final class Checkouts
 {
@@ -39,10 +39,13 @@ final class Checkouts
             'expires_at' => $expiresAt, 'updated_at' => Carbon::now()]);
     }
 
-    /** Moves the expiry of an open checkout earlier, e.g. to the provider session's own. */
-    public function expireBy(int $subscriptionId, string $expiresAt): void
+    /**
+     * Moves the expiry of an open checkout later, to the provider session's own: until that session expires it can
+     * still be paid, so no second one opens. The kernel has no call to expire a session early.
+     */
+    public function extendTo(int $subscriptionId, string $expiresAt): void
     {
-        DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->where('expires_at', '>', $expiresAt)
+        DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->where('expires_at', '<', $expiresAt)
             ->update(['expires_at' => $expiresAt, 'updated_at' => Carbon::now()]);
     }
 

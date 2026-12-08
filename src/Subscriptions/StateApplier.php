@@ -314,8 +314,9 @@ final class StateApplier
             $row = $this->store->lock((int) $claimed->id);
 
             if ($row->grace_cancel_claim === $claimed->grace_cancel_claim) {
-                $this->store->update($row, ['grace_cancel_claim' => null, 'grace_cancel_claimed_at' => null,
+                $row = $this->store->update($row, ['grace_cancel_claim' => null, 'grace_cancel_claimed_at' => null,
                     'grace_cancel_status' => $row->grace_cancel_status === 'claimed' ? null : $row->grace_cancel_status]);
+                $this->periods->grantPending($row);
             }
         }, 3);
     }
@@ -340,7 +341,7 @@ final class StateApplier
 
             if ($row->grace_cancel_status === 'superseded') {
                 if ($rejected) {
-                    $this->store->update($row, $clear);
+                    $this->periods->grantPending($this->store->update($row, $clear));
 
                     return 'superseded';
                 }
@@ -355,13 +356,14 @@ final class StateApplier
             }
 
             if (!$this->awaitsGraceCancel($row) || $row->grace_until !== $claimed->grace_until || $row->subscription_ref !== $claimed->subscription_ref) {
-                $this->store->update($row, $clear + ['grace_cancel_status' => null]);
+                $this->periods->grantPending($this->store->update($row, $clear + ['grace_cancel_status' => null]));
 
                 return 'stale';
             }
 
-            $this->store->update($row, $clear + ['cancel_requested_at' => $now, 'grace_cancel_status' => $rejected ? 'rejected' : 'requested',
+            $row = $this->store->update($row, $clear + ['cancel_requested_at' => $now, 'grace_cancel_status' => $rejected ? 'rejected' : 'requested',
                 'grace_cancel_window' => $window, 'attention' => $rejected ? 'cancel_rejected' : $row->attention]);
+            $this->periods->grantPending($row);
 
             return $rejected ? 'rejected' : 'requested';
         }, 3);
@@ -370,10 +372,16 @@ final class StateApplier
         return $result;
     }
 
+    /**
+     * Ended while the provider still retries, the grace window run out, nothing asked yet, and no payment accepted
+     * since the subscription went past due: such a payment is a recovery the provider has not reported yet, and a
+     * cancel now would keep its money and its allowance without access.
+     */
     private function awaitsGraceCancel(object $row): bool
     {
         return $row->status === Status::ENDED && $row->provider_status === SubscriptionContract::PAST_DUE && $row->cancel_requested_at === null
-            && $row->subscription_ref !== null && $row->grace_until !== null && strcmp($this->clock->now(), (string) $row->grace_until) >= 0;
+            && $row->subscription_ref !== null && $row->grace_until !== null && strcmp($this->clock->now(), (string) $row->grace_until) >= 0
+            && !$this->periods->paidSince((int) $row->id, (string) ($row->past_due_since ?? $row->grace_until));
     }
 
     /** Settles periods that waited for their subscription, once it is linked; e.g. from the tick. */

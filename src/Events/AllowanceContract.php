@@ -45,9 +45,7 @@ final class AllowanceContract
             $errors['/environment'] = 'must be live or test';
         }
 
-        $user = $payload['local_user_id'] ?? null;
-
-        if (!is_string($user) || !ctype_digit($user) || (int) $user <= 0 || strlen($user) > 10) {
+        if (!UserId::valid($payload['local_user_id'] ?? null)) {
             $errors['/local_user_id'] = 'must be a positive user id as a string of digits';
         }
 
