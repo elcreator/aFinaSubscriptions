@@ -46,7 +46,7 @@ Use `Elcreator\aFinaSubscriptions\Subscriptions\Subscriptions` from the containe
 
 | Method | Does |
 |---|---|
-| `checkout($userId, $plan, $environment, WithdrawalConsent $consent, $successUrl, $cancelUrl, $intentKey)` | Opens the provider's checkout and returns `subscriptionId` and `redirectUrl`. The same intent key returns the same checkout. A member has at most one open checkout per environment: another form for the same plan gets the same provider session, and one for another plan is refused with `checkout_open`. A checkout stays open until the provider links its subscription or it expires (`checkout.ttl_minutes`, or the provider session's own expiry when the provider reports one). |
+| `checkout($userId, $plan, $environment, WithdrawalConsent $consent, $successUrl, $cancelUrl, $intentKey)` | Opens the provider's checkout and returns `subscriptionId` and `redirectUrl`. The same intent key returns the same checkout while it is open. Once that checkout expired or the provider concluded it, the intent is spent: the same key passes the checks below again and, if allowed, opens a new checkout with a new provider key. A member has at most one open checkout per environment: another form for the same plan gets the same provider session, and one for another plan is refused with `checkout_open`. A checkout stays open until the provider links its subscription or it expires (`checkout.ttl_minutes`, or the provider session's own expiry when the provider reports one). |
 | `changePlan($subscriptionId, $plan, $actorId)` | **Upgrade** (a higher level, a longer interval, or a dearer plan): applied now, with the provider's proration. With `upgrade.grant_on = paid` (the default) the higher level is given only once the prorated invoice is settled; `immediate` gives it as soon as the provider reports the new price. **Downgrade**: scheduled at the provider for the period end; the lower level applies as soon as the provider reports it. Choosing the current plan drops a scheduled change. |
 | `cancel($subscriptionId, $atPeriodEnd, $actorId)`, `resume($subscriptionId, $actorId)` | Cancels, or takes back a cancellation at the period end. |
 | `forUser($environment, $userId)` | Lists the user's subscriptions, without any provider references. |
@@ -83,8 +83,12 @@ The refund itself, and the withdrawal function of the online interface (LB-SK-CO
 
 **Confirmation.** The consumer must get a confirmation on a durable medium no later than the start of access (LB-SK-CONSUMER-17-12-B).
 
-- When the first period is accepted, the package fires the string event `aFinaSubscriptions.ConsentRecorded`, once, after the commit (or from the tick).
+- When the first period is accepted, the same transaction makes the confirmation due in `afsub_consents` (an outbox row). After the commit, and from the tick, the package fires the string event `aFinaSubscriptions.ConsentRecorded`.
 - The event carries `Consents::confirmation()`: subscription id, environment, user id, plan, mode, `text_key` with `text_replace`, `text_version`, `accepted_at`, `period_days` and the order.
+- A confirmation counts as announced only when every listener returned. Each attempt first claims the row with a 10-minute lease, so a process that stopped between the claim and the event is retried once the lease runs out. A listener that throws leaves it pending with the exception class in `announce_error`, and it is retried after a back-off that doubles from 1 minute up to 60.
+- Delivery is at least once: a listener tells repeats apart by `subscription_id`.
+- Without any listener nothing is sent, no attempt counts and `announce_error` is `no_listener`.
+- The tick reports undelivered confirmations as `unannounced` and logs a warning while there are any.
 - A mail sender, such as the shop's order mail or the site, listens to it. Who sends the confirmation is an owner question.
 
 **Retention.** Consent evidence holds only the minimal data (LB-EU-GDPR-5-1-CE). It is purged by the tick `withdrawal.retention_years` (3) years after the subscription ended, or after the consent of a checkout that was never concluded (LB-SK-CIVIL-101).
@@ -95,7 +99,7 @@ Orders are the shop's accounting documents and the shop keeps them (LB-SK-ACCOUN
 
 Only the consumer of the kernel's events and the scheduled tick change the state. Each change runs in one transaction with the outbox, under locks taken in this order: member, then subscription, then period.
 
-The status is derived from the newest provider state (by kernel `revision`), the accepted periods and the clock. A provider that reports a subscription active does not by itself pay for it: access lasts as long as accepted periods cover it. After the last accepted period ends, access waits `renewal_wait_hours` (24 by default) for the renewal invoice; a renewal that arrived and was not accepted ends access at that period end.
+The status is derived from the newest provider state (by kernel `revision`), the accepted periods and the clock. A provider that reports a subscription active does not by itself pay for it: access lasts as long as accepted periods cover it. Coverage is contiguous: it runs from the provider's current period through the accepted periods that follow without a gap, and stops at the first period that is missing or was not accepted. An accepted period after such a gap pays for access only once the provider's current period reaches it. After the last accepted period ends, access waits `renewal_wait_hours` (24 by default) for the renewal invoice; a renewal that arrived and was not accepted ends access at that period end.
 
 | status | when | access |
 |---|---|---|
@@ -174,11 +178,11 @@ If the policy hides members the consumer needs, it fails permanently with `MINIM
 `php artisan afsub:tick` runs every minute through the aFina schedule. Each step is bounded and safe to repeat. The tick never charges. It:
 
 - lets deadlines pass;
-- ends subscriptions whose grace window ran out;
+- ends subscriptions whose grace window ran out, and asks the provider to cancel them. It re-reads each one under its lock before the call and again before recording the answer, so a subscription that recovered meanwhile is skipped;
 - reads back scheduled changes that are still shown after their time;
 - settles waiting periods;
 - re-applies allocations that the kernel still holds;
-- fires `aFinaSubscriptions.ConsentRecorded` for consents not announced yet;
+- retries due `aFinaSubscriptions.ConsentRecorded` confirmations and counts those still undelivered (`unannounced`);
 - purges consent evidence past its retention.
 
 ## Tests

@@ -138,3 +138,91 @@ it('keeps consent evidence of a live subscription however old', function () {
     expect(Illuminate\Container\Container::getInstance()->make(Consents::class)->purge('2030-01-01T00:00:00.000Z'))->toBe(0)
         ->and(DB::table('afsub_consents')->count())->toBe(1);
 });
+
+it('keeps the confirmation pending while nobody listens, and retries it after a process stopped between the claim and the fire', function () {
+    $uuid = afsubCheckout();
+    afsubWebhook('evt_sub_1', 'subscription.updated', afsubState($uuid));
+    afsubWebhook('evt_in_1', 'invoice.paid', afsubInvoice('in_1', $uuid));
+    afsubDeliver();
+    $ticker = $this->app->make(Ticker::class);
+    $unheard = $ticker->run();
+    $waiting = DB::table('afsub_consents')->first();
+
+    $seen = [];
+    $this->app['events']->listen(Consents::RECORDED_EVENT, function (array $payload) use (&$seen) {
+        $seen[] = $payload['subscription_id'];
+    });
+    // The process stops right after its claim is written, before any listener ran.
+    $stop = true;
+    DB::connection()->listen(function ($query) use (&$stop) {
+        if ($stop && str_starts_with($query->sql, 'update "afsub_consents"') && str_contains($query->sql, 'announce_attempts')) {
+            $stop = false;
+
+            throw new RuntimeException('process stopped');
+        }
+    });
+    $stopped = afsubCaught(fn () => $this->app->make(Consents::class)->announce());
+    $claimed = DB::table('afsub_consents')->first();
+    afsubAt('2026-12-06 10:09:59');
+    $leased = $ticker->run();
+    afsubAt('2026-12-06 10:10:00');
+    $retried = $ticker->run();
+    $again = $ticker->run();
+
+    expect([$unheard['announced'], $unheard['unannounced']])->toBe([0, 1])
+        ->and($waiting)->toMatchObject(['announce_due_at' => '2026-12-06T10:00:00.000Z', 'announced_at' => null, 'announce_attempts' => 0,
+            'announce_error' => 'no_listener'])
+        ->and($stopped->getMessage())->toBe('process stopped')
+        ->and($claimed)->toMatchObject(['announced_at' => null, 'announce_attempts' => 1, 'announce_lease_until' => '2026-12-06T10:10:00.000Z'])
+        ->and([$leased['announced'], $leased['unannounced']])->toBe([0, 1])
+        ->and([$retried['announced'], $retried['unannounced']])->toBe([1, 0])
+        ->and($again['announced'])->toBe(0)
+        ->and($seen)->toBe([$uuid])
+        ->and(DB::table('afsub_consents')->first())->toMatchObject(['announced_at' => '2026-12-06T10:10:00.000Z', 'announce_attempts' => 2,
+            'announce_lease_until' => null, 'announce_error' => null]);
+});
+
+it('keeps a confirmation whose listener failed pending and visible, and retries it after a back-off', function () {
+    $warnings = [];
+    $this->app->instance(Psr\Log\LoggerInterface::class, new class ($warnings) extends Psr\Log\AbstractLogger {
+        public function __construct(private array &$lines)
+        {
+        }
+
+        public function log($level, string|Stringable $message, array $context = []): void
+        {
+            $this->lines[] = [$level, (string) $message];
+        }
+    });
+    $fail = true;
+    $calls = 0;
+    $this->app['events']->listen(Consents::RECORDED_EVENT, function () use (&$fail, &$calls) {
+        $calls++;
+
+        if ($fail) {
+            throw new RuntimeException('mail server down');
+        }
+    });
+
+    afsubActive();
+    $failed = DB::table('afsub_consents')->first();
+    $ticker = $this->app->make(Ticker::class);
+    afsubAt('2026-12-06 10:00:59');
+    $early = $ticker->run();
+    afsubAt('2026-12-06 10:01:00');
+    $second = $ticker->run();
+    $fail = false;
+    afsubAt('2026-12-06 10:03:00');
+    $third = $ticker->run();
+
+    expect($failed)->toMatchObject(['announced_at' => null, 'announce_attempts' => 1, 'announce_error' => 'RuntimeException',
+        'announce_lease_until' => '2026-12-06T10:01:00.000Z'])
+        ->and([$early['announced'], $early['unannounced']])->toBe([0, 1])
+        ->and([$second['announced'], $second['unannounced']])->toBe([0, 1])
+        ->and([$third['announced'], $third['unannounced']])->toBe([1, 0])
+        ->and($calls)->toBe(3)
+        ->and(DB::table('afsub_consents')->first())->toMatchObject(['announced_at' => '2026-12-06T10:03:00.000Z', 'announce_attempts' => 3,
+            'announce_error' => null])
+        ->and($warnings)->toHaveCount(2)
+        ->and($warnings[0])->toBe(['warning', 'aFinaSubscriptions: 1 consent confirmation(s) not delivered yet; see afsub_consents.announce_error.']);
+});

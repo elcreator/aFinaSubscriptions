@@ -212,6 +212,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 - **Source:** https://www.slov-lex.sk/ezbierky/pravne-predpisy/SK/ZZ/2024/108/
 - **Used in:**
   - `Consents::RECORDED_EVENT` (`aFinaSubscriptions.ConsentRecorded`), fired when the first period is accepted, that is when access starts;
+  - `Consents::due()` and `Consents::announce()`, the outbox that keeps the confirmation pending until every listener took it;
   - `Consents::confirmation()`, the data for the confirmation.
 - **Open:** Who sends the confirmation (the shop's order mail or the site) is an owner question.
 

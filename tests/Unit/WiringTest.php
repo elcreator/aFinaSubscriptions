@@ -7,6 +7,7 @@ use Elcreator\aFinaSubscriptions\Events\MembershipContract;
 use Elcreator\aFinaSubscriptions\Subscriptions\ConcurrentChange;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Ticker;
+use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
 use Illuminate\Container\Container;
 
 const AFSUB_LIVE = 'afinasubscriptions/live/subscriptions.v1';
@@ -92,11 +93,12 @@ it('gives a member the highest level of their subscriptions and counts revisions
 
 it('runs a tick that has nothing to do without calling the provider', function () {
     $app = afsubBoot();
+    $app['events']->listen(Consents::RECORDED_EVENT, static fn () => null);
     afsubActive();
     $calls = count(afsubMock()->subscriptionCalls);
 
     expect($app->make(Ticker::class)->run())->toBe(['expired' => 0, 'cancel_requested' => 0, 'reconciled' => 0, 'settled' => 0, 'reallocated' => 0,
-        'announced' => 0, 'purged' => 0])
+        'announced' => 0, 'unannounced' => 0, 'purged' => 0])
         ->and(afsubMock()->subscriptionCalls)->toHaveCount($calls);
 });
 

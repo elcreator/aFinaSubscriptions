@@ -181,3 +181,45 @@ it('lets a new checkout start once the open one expired, and none after the prov
         ->and(afsubRefusal(fn () => afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', '2026-12-07T09:59:00.000Z'),
             'https://site.example.test/ok', 'https://site.example.test/no', 'tab-4')))->toBe('already_subscribed');
 });
+
+it('opens a new checkout with a new provider key when the checkout of the same intent expired', function () {
+    $first = afsubCheckout('silver-monthly', 42, 'form-1');
+    afsubAt('2026-12-07 10:00:00');
+    $retry = fn () => afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(true, '2026-12', '2026-12-07T09:59:00.000Z'),
+        'https://site.example.test/ok', 'https://site.example.test/no', 'form-1');
+    $again = $retry();
+    $twice = $retry();
+    $keys = array_map(static fn ($c) => $c['request']['idempotency_key'], afsubMock()->subscriptionCalls);
+
+    expect($again->subscriptionId)->not->toBe($first)
+        ->and($twice->subscriptionId)->toBe($again->subscriptionId)
+        ->and($keys)->toHaveCount(2)
+        ->and(array_unique($keys))->toHaveCount(2)
+        ->and(array_column(array_column(afsubMock()->subscriptionCalls, 'request'), 'local_ref'))->toBe([$first, $again->subscriptionId])
+        ->and(afsubRow($first)->intent_key)->toBeNull()
+        ->and(afsubRow($again->subscriptionId)->intent_key)->toBe('form-1')
+        ->and(DB::table('afsub_consents')->count())->toBe(2)
+        ->and(DB::table('afsub_checkouts')->value('subscription_id'))->toBe((int) afsubRow($again->subscriptionId)->id);
+});
+
+it('never reuses the intent of a concluded subscription: refused while it gives access, a new checkout once it ended', function () {
+    $uuid = afsubActive();
+    $calls = count(afsubMock()->subscriptionCalls);
+    $refused = afsubRefusal(fn () => afsubCheckout('silver-monthly', 42, 'form-1'));
+    $callsAfter = count(afsubMock()->subscriptionCalls);
+    $kept = afsubRow($uuid)->intent_key;
+
+    afsubSubscriptions()->cancel($uuid, true, 'u');
+    afsubDeliver();
+    afsubAt('2027-01-06 10:00:00');
+    $this->app->make(Elcreator\aFinaSubscriptions\Ticker::class)->run();
+    $new = afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', '2027-01-06T09:59:00.000Z'),
+        'https://site.example.test/ok', 'https://site.example.test/no', 'form-1')->subscriptionId;
+
+    expect($refused)->toBe('already_subscribed')
+        ->and($callsAfter)->toBe($calls)
+        ->and($kept)->toBe('form-1')
+        ->and(afsubRow($uuid))->toMatchObject(['status' => 'ended', 'intent_key' => null])
+        ->and($new)->not->toBe($uuid)
+        ->and(afsubRow($new))->toMatchObject(['status' => 'incomplete', 'plan_code' => 'gold-monthly', 'intent_key' => 'form-1']);
+});

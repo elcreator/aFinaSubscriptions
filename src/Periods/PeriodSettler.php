@@ -93,9 +93,13 @@ final class PeriodSettler
     }
 
     /**
-     * What the accepted periods of a subscription pay for: whether there is one, the end of their coverage (a
-     * period without an end covers the provider's current period), whether a renewal from that end on arrived and
-     * was not accepted, and the plan of the latest accepted period.
+     * What the accepted periods of a subscription pay for: whether there is one, the end of their coverage, whether
+     * a period from that end on arrived and was not accepted, and the plan of the latest accepted period counted.
+     *
+     * Coverage is contiguous: accepted periods that touch or overlap form a run, and only the run of the provider's
+     * current period counts (else the latest run that ended before it; else the first run while no current period is
+     * known). It ends at the first gap, so an accepted period after one that was not accepted pays for nothing until
+     * the provider's current period reaches it. A period without an end covers the provider's current period.
      *
      * @return array{0: bool, 1: ?string, 2: bool, 3: ?string}
      */
@@ -103,30 +107,60 @@ final class PeriodSettler
     {
         $periods = DB::table(self::TABLE)->where('subscription_id', $subscription->id)->whereIn('status', [...self::ACCEPTED, self::ATTENTION])
             ->orderBy('id')->get();
-        $until = null;
-        $latest = null;
         $start = static fn (object $p): string => (string) ($p->period_start ?? $p->paid_at);
+        $accepted = $periods->filter(static fn ($p) => in_array($p->status, self::ACCEPTED, true))
+            ->sortBy(static fn ($p) => $start($p) . sprintf('|%020d', $p->id))->values();
 
-        foreach ($periods as $period) {
-            if (!in_array($period->status, self::ACCEPTED, true)) {
-                continue;
-            }
-
-            $end = $period->period_end ?? $subscription->current_period_end;
-            $until = $end === null ? $until : max((string) $until, (string) $end);
-
-            if ($latest === null || strcmp($start($period), $start($latest)) >= 0) {
-                $latest = $period;
-            }
-        }
-
-        if ($latest === null) {
+        if ($accepted->isEmpty()) {
             return [false, null, false, null];
         }
 
+        /** @var list<array{start: string, end: ?string, latest: object}> $runs */
+        $runs = [];
+
+        foreach ($accepted as $period) {
+            $end = $period->period_end ?? $subscription->current_period_end;
+            $end = $end === null ? null : (string) $end;
+            $last = count($runs) - 1;
+
+            if ($last >= 0 && $runs[$last]['end'] !== null && strcmp($start($period), $runs[$last]['end']) <= 0) {
+                $runs[$last]['end'] = $end === null ? $runs[$last]['end'] : max($runs[$last]['end'], $end);
+                $runs[$last]['latest'] = $period;
+            } else {
+                $runs[] = ['start' => $start($period), 'end' => $end, 'latest' => $period];
+            }
+        }
+
+        $run = $this->currentRun($runs, $subscription->current_period_start === null ? null : (string) $subscription->current_period_start);
+        $until = $run['end'];
         $refused = $until !== null && $periods->contains(static fn ($p) => $p->status === self::ATTENTION && strcmp($start($p), $until) >= 0);
 
-        return [true, $until, $refused, $latest->plan_code];
+        return [true, $until, $refused, $run['latest']->plan_code];
+    }
+
+    /**
+     * @param non-empty-list<array{start: string, end: ?string, latest: object}> $runs in order of start
+     * @return array{start: string, end: ?string, latest: object}
+     */
+    private function currentRun(array $runs, ?string $current): array
+    {
+        if ($current === null) {
+            return $runs[0];
+        }
+
+        $before = null;
+
+        foreach ($runs as $run) {
+            if (strcmp($run['start'], $current) <= 0 && ($run['end'] === null || strcmp($current, $run['end']) < 0)) {
+                return $run;
+            }
+
+            if ($run['end'] !== null && strcmp($run['end'], $current) <= 0) {
+                $before = $run;
+            }
+        }
+
+        return $before ?? $runs[0];
     }
 
     /** @return list<object> unlinked periods of a provider subscription, locked */
@@ -189,6 +223,8 @@ final class PeriodSettler
         }
 
         $period = $this->write($period, $changes);
+        // The first accepted period starts access: its confirmation is due, in this transaction.
+        $this->consents->due((int) $subscription->id);
         $subscription = $this->subscriptions->update($subscription, [
             'paid_periods' => (int) $subscription->paid_periods + 1,
             'last_paid_at' => max((string) $subscription->last_paid_at, (string) $period->paid_at),

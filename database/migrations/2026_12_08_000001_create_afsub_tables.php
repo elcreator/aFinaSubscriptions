@@ -24,7 +24,7 @@ return new class extends Migration
                 $table->string('plan_code', 64)->nullable();
                 // The plan whose level is given: the paid one (see upgrade.grant_on), never above the provider's.
                 $table->string('granted_plan_code', 64)->nullable();
-                // The end of the paid periods accepted so far.
+                // The end of the contiguous accepted periods from the provider's current period on (PeriodSettler::coverage).
                 $table->string('covered_until', 24)->nullable();
                 $table->string('status', 16);
                 $table->string('provider_status', 16)->nullable();
@@ -145,9 +145,15 @@ return new class extends Migration
                 $table->string('accepted_at', 24);
                 $table->string('order_source', 64)->nullable();
                 $table->string('order_id', 64)->nullable();
-                // When the confirmation data was handed to listeners (ConsentRecorded).
+                // The confirmation outbox (ConsentRecorded): due with the first accepted period, announced once every
+                // listener took it. The lease is a claim or the back-off after a failure: no attempt before it.
+                $table->string('announce_due_at', 24)->nullable();
                 $table->string('announced_at', 24)->nullable();
+                $table->unsignedSmallInteger('announce_attempts')->default(0);
+                $table->string('announce_lease_until', 24)->nullable();
+                $table->string('announce_error', 191)->nullable();
                 $table->timestamps();
+                $table->index(['announced_at', 'announce_due_at']);
             });
         }
     }

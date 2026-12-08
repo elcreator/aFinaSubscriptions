@@ -89,16 +89,22 @@ final class Subscriptions
             $checkout = $this->checkouts->lock($environment, $user);
             $existing = DB::table(SubscriptionStore::TABLE)->where('environment', $environment)->where('local_user_id', $user)
                 ->where('intent_key', $intentKey)->lockForUpdate()->first();
+            $open = Checkouts::open($checkout, $now);
 
             if ($existing !== null) {
-                if ($existing->plan_code !== $plan->code || $existing->connection_id !== $connectionId) {
-                    throw new SubscriptionRefused('intent_conflict');
+                if ($open === (int) $existing->id && $existing->status === Status::INCOMPLETE && $existing->subscription_ref === null) {
+                    if ($existing->plan_code !== $plan->code || $existing->connection_id !== $connectionId) {
+                        throw new SubscriptionRefused('intent_conflict');
+                    }
+
+                    return $existing;
                 }
 
-                return $existing;
+                // Its checkout expired or the provider concluded it: the intent is spent, and a new attempt passes the
+                // checks below as a new row with its own provider key. A refusal rolls this back.
+                $this->store->update($existing, ['intent_key' => null]);
             }
 
-            $open = Checkouts::open($checkout, $now);
             $pending = $open === null ? null : $this->store->find($open);
 
             if ($pending !== null && $pending->status === Status::INCOMPLETE && $pending->subscription_ref === null) {

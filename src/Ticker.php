@@ -24,7 +24,8 @@ use Psr\Log\LoggerInterface;
  * The scheduled pass (`afsub:tick`, every minute). It never charges: it lets deadlines pass (grace window, end of a
  * canceled period), asks the provider once to end a subscription whose grace ran out, reads back a scheduled price
  * change still shown after its time, settles periods that waited for their subscription, re-applies allocations
- * the kernel still holds, hands consent confirmations to listeners and purges consent evidence past its retention. Each step is bounded and safe to repeat.
+ * the kernel still holds, hands due consent confirmations to listeners (counting those still undelivered) and purges
+ * consent evidence past its retention. Each step is bounded and safe to repeat.
  */
 final class Ticker
 {
@@ -55,11 +56,12 @@ final class Ticker
 
         return [
             'expired' => $this->expire($now, $limit),
-            'cancel_requested' => $this->cancelAfterGrace($now, $limit),
+            'cancel_requested' => $this->cancelAfterGrace($limit),
             'reconciled' => $this->reconcile($now, $limit),
             'settled' => $this->settleWaiting($limit),
             'reallocated' => $this->reallocate($limit),
             'announced' => $this->consents->announce(null, $limit),
+            'unannounced' => $this->unannounced(),
             // Consent evidence is kept for the limitation period after the subscription ended (LB-SK-CIVIL-101, LB-EU-GDPR-5-1-CE).
             'purged' => $this->consents->purge(Time::addYears($now, -$this->settings->retentionYears), $limit),
         ];
@@ -77,14 +79,24 @@ final class Ticker
         return $count;
     }
 
-    /** A grace window that ran out while the provider still retries: ask it once to end the subscription now. */
-    private function cancelAfterGrace(string $now, int $limit): int
+    /**
+     * A grace window that ran out while the provider still retries: ask it once to end the subscription now. Each
+     * row is re-read under its lock before the call and again before the answer is recorded, so a recovery applied
+     * meanwhile is never canceled from a stale row nor stamped as asked.
+     */
+    private function cancelAfterGrace(int $limit): int
     {
         $count = 0;
-        $rows = DB::table(SubscriptionStore::TABLE)->where('status', Status::ENDED)->where('provider_status', SubscriptionContract::PAST_DUE)
-            ->whereNull('cancel_requested_at')->whereNotNull('subscription_ref')->orderBy('id')->limit($limit)->get();
+        $ids = DB::table(SubscriptionStore::TABLE)->where('status', Status::ENDED)->where('provider_status', SubscriptionContract::PAST_DUE)
+            ->whereNull('cancel_requested_at')->whereNotNull('subscription_ref')->orderBy('id')->limit($limit)->pluck('id');
 
-        foreach ($rows as $row) {
+        foreach ($ids as $id) {
+            $row = $this->applier->graceCancelDue((int) $id);
+
+            if ($row === null) {
+                continue;
+            }
+
             try {
                 $answer = ($this->recurring)()->cancel($this->context($row), (string) $row->subscription_ref, false,
                     'afsub:grace-end:' . $row->uuid . ':' . $row->grace_until);
@@ -98,12 +110,7 @@ final class Ticker
                 continue; // the same key asks again on the next pass, never sending twice
             }
 
-            DB::table(SubscriptionStore::TABLE)->where('id', $row->id)->update([
-                'cancel_requested_at' => $now,
-                'attention' => $answer->status === OutcomeStatus::REJECTED ? 'cancel_rejected' : $row->attention,
-                'updated_at' => Carbon::now(),
-            ]);
-            $count++;
+            $count += $this->applier->graceCancelRequested($row, $answer->status === OutcomeStatus::REJECTED) ? 1 : 0;
         }
 
         return $count;
@@ -168,6 +175,18 @@ final class Ticker
             } catch (\Throwable $e) {
                 $this->warn('reallocate', $e);
             }
+        }
+
+        return $count;
+    }
+
+    /** Confirmations still due after this pass; the operator sees them in the log and in afsub_consents.announce_error. */
+    private function unannounced(): int
+    {
+        $count = $this->consents->unannounced();
+
+        if ($count > 0) {
+            $this->logger?->warning("aFinaSubscriptions: {$count} consent confirmation(s) not delivered yet; see afsub_consents.announce_error.");
         }
 
         return $count;

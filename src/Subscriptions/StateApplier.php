@@ -226,6 +226,53 @@ final class StateApplier
         }, 3);
     }
 
+    /**
+     * The subscription re-read under its locks, when it still waits for the grace-end cancel: ended while the
+     * provider still retries, the grace window run out, nothing asked yet. Null when that no longer holds, e.g. a
+     * recovery was applied since the tick selected it.
+     */
+    public function graceCancelDue(int $id): ?object
+    {
+        $row = $this->store->find($id);
+
+        if ($row === null) {
+            return null;
+        }
+
+        return DB::transaction(function () use ($row) {
+            $this->members->lock((string) $row->environment, (string) $row->local_user_id);
+            $row = $this->store->lock((int) $row->id);
+
+            return $this->awaitsGraceCancel($row) ? $row : null;
+        }, 3);
+    }
+
+    /**
+     * Records the provider's answer to the grace-end cancel asked for $asked (as graceCancelDue() returned it), only
+     * while the subscription still waits for it in the same grace window. Returns whether it was recorded.
+     */
+    public function graceCancelRequested(object $asked, bool $rejected): bool
+    {
+        return DB::transaction(function () use ($asked, $rejected) {
+            $this->members->lock((string) $asked->environment, (string) $asked->local_user_id);
+            $row = $this->store->lock((int) $asked->id);
+
+            if (!$this->awaitsGraceCancel($row) || $row->grace_until !== $asked->grace_until || $row->subscription_ref !== $asked->subscription_ref) {
+                return false;
+            }
+
+            $this->store->update($row, ['cancel_requested_at' => $this->clock->now(), 'attention' => $rejected ? 'cancel_rejected' : $row->attention]);
+
+            return true;
+        }, 3);
+    }
+
+    private function awaitsGraceCancel(object $row): bool
+    {
+        return $row->status === Status::ENDED && $row->provider_status === SubscriptionContract::PAST_DUE && $row->cancel_requested_at === null
+            && $row->subscription_ref !== null && $row->grace_until !== null && strcmp($this->clock->now(), (string) $row->grace_until) >= 0;
+    }
+
     /** Settles periods that waited for their subscription, once it is linked; e.g. from the tick. */
     public function settleWaiting(string $connectionId, string $subscriptionRef): int
     {
