@@ -121,7 +121,8 @@ final class Consents
     /**
      * Hands due confirmations to the listeners of RECORDED_EVENT: after the state transaction committed, and again
      * from the tick. Each is claimed with a lease first, so two processes never send it together and one that
-     * stopped after its claim is retried once the lease ran out. It counts as announced only when every listener
+     * stopped after its claim is retried once the lease ran out. A confirmation waits until the consent is linked to
+     * the order of the initial (`create`) period, so it never goes out without that order. It counts as announced only when every listener
      * returned; a failing listener leaves it pending with the error and a back-off. Delivery is at least once:
      * listeners tell repeats apart by `subscription_id`. Without any listener nothing is sent and no attempt counts.
      *
@@ -199,7 +200,8 @@ final class Consents
 
     private function claimable(string $now): Builder
     {
-        return DB::table(self::TABLE)->whereNotNull('announce_due_at')->whereNull('announced_at')
+        // Never without the initial period's order: a renewal accepted first makes it due, the create order releases it.
+        return DB::table(self::TABLE)->whereNotNull('announce_due_at')->whereNull('announced_at')->whereNotNull('order_id')
             ->where(static fn ($q) => $q->whereNull('announce_lease_until')->orWhere('announce_lease_until', '<=', $now));
     }
 

@@ -81,6 +81,29 @@ it('links the consent to the initial period order even when a renewal is settled
         ->and($periods['in_1'])->not->toBe($periods['in_2']);
 });
 
+it('sends no confirmation before the initial period has its order, even when a renewal started access', function () {
+    $seen = [];
+    $this->app['events']->listen(Consents::RECORDED_EVENT, function (array $payload) use (&$seen) {
+        $seen[] = $payload;
+    });
+
+    $uuid = afsubCheckout();
+    afsubWebhook('evt_sub_1', 'subscription.updated', afsubState($uuid));
+    afsubWebhook('evt_in_2', 'invoice.paid', afsubInvoice('in_2', $uuid, ['billing_reason' => 'cycle', 'period_start' => AFSUB_PERIOD_END,
+        'period_end' => '2027-02-06T09:59:00.000Z', 'occurred_at' => '2026-12-06T09:59:40.000Z']));
+    afsubDeliver();
+    $tick = $this->app->make(Ticker::class)->run();
+    $waiting = count($seen);
+
+    afsubWebhook('evt_in_1', 'invoice.paid', afsubInvoice('in_1', $uuid));
+    afsubDeliver();
+
+    expect($waiting)->toBe(0)
+        ->and($tick['unannounced'])->toBe(1)
+        ->and($seen)->toHaveCount(1)
+        ->and($seen[0]['order_id'])->toBe(DB::table('afsub_periods')->where('invoice_ref', 'in_1')->value('order_id'));
+});
+
 it('keeps the waiver of content mode: no window and nothing to work out', function () {
     $this->app = afsubBoot(['withdrawal' => ['subscription_mode' => 'content', 'period_days' => 14, 'text_version' => '2026-12']]);
     $uuid = afsubActive();
