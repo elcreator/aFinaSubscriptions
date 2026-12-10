@@ -307,11 +307,12 @@ final class Refunds
      * pending answer fails it and asks again. A requested one has no answer recorded for its key yet, so billing never
      * fails it: once stale it is sent again with the same key, and a throw then records unknown. An unknown one is asked again with the same key (the kernel never sends it twice), a
      * rejected or failed one with a new key. Subscription states delivered later settle open ones too (reconcileCancels).
-     * Not asked when a sibling refund row of the subscription has a confirmed or open cancel: recorded not_needed.
+     * Not asked when a sibling refund row of the subscription has a confirmed or open cancel: recorded not_needed, and
+     * asked with a new key on a later call once no sibling covers it any more while the provider may still bill.
      */
     private function cancel(object $row, object $refund, string $actor): string
     {
-        if (in_array($refund->provider_cancel, ['confirmed', 'not_needed'], true)) {
+        if ($refund->provider_cancel === 'confirmed' || ($refund->provider_cancel === 'not_needed' && !$this->billsUncovered($row, $refund))) {
             return (string) $refund->provider_cancel;
         }
 
@@ -342,7 +343,7 @@ final class Refunds
             }
         }
 
-        $attempt = max(1, (int) $refund->cancel_attempt + (in_array($refund->provider_cancel, ['rejected', 'error', 'failed'], true) ? 1 : 0));
+        $attempt = max(1, (int) $refund->cancel_attempt + (in_array($refund->provider_cancel, ['rejected', 'error', 'failed', 'not_needed'], true) ? 1 : 0));
 
         // A stale claim the read did not settle keeps its attempt, so its key: the kernel never sends one key twice.
         // Claims the attempt against the row as read: a concurrent click or a state applied meanwhile wins. Under the
@@ -375,6 +376,13 @@ final class Refunds
             OutcomeStatus::REJECTED => 'rejected',
             default => 'unknown',
         });
+    }
+
+    /** Whether a cancel recorded not_needed must be asked after all: billing may go on and no sibling cancel covers it now. */
+    private function billsUncovered(object $row, object $refund): bool
+    {
+        return $row->subscription_ref !== null && $row->provider_status !== SubscriptionContract::CANCELED
+            && !DB::table(self::TABLE)->where('subscription_id', $row->id)->where('id', '<>', $refund->id)->whereIn('provider_cancel', self::CANCEL_COVERS)->exists();
     }
 
     /** Reads the provider subscription once to settle an open cancel; returns the refund row as it stands after. */

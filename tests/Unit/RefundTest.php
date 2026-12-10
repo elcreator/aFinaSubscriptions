@@ -820,3 +820,24 @@ it('lets only one of two ticks reclaim a stale claimed cancel: the later claim s
             'cancel_requested_at' => '2027-01-10T12:20:00.000Z'])
         ->and(afsubCancelKeys())->toBe([]);
 });
+
+it('asks a cancel recorded not needed for an open sibling once that sibling fails, still one per subscription (review r02b-c)', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubSiblingRefund($uuid, 'unknown');
+    afsubAt('2027-01-10 12:00:00');
+    $covered = afsubRefunds()->endNow($uuid, 'Ended')->providerCancel;
+    $whileOpen = afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid)->providerCancel;
+    DB::table('afsub_refunds')->where('kind', 'withdrawal')->update(['provider_cancel' => 'failed']);
+
+    $retried = afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid);
+    $again = afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid);
+
+    expect($covered)->toBe('not_needed')
+        ->and($whileOpen)->toBe('not_needed')
+        ->and($retried->providerCancel)->toBe('confirmed')
+        ->and($again->providerCancel)->toBe('confirmed')
+        ->and(afsubCancelKeys())->toHaveCount(1)
+        ->and(DB::table('afsub_refunds')->where('kind', 'end_now')->value('cancel_attempt'))->toBe(1)
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+});
