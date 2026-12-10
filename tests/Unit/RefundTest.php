@@ -940,7 +940,7 @@ it('resumes the other cancels of the tick when one row throws, counts it, and re
     'in the stale pass' => ['stale', 'not_needed', 1],
 ]);
 
-it('reads past rows that keep throwing, so they cannot starve later cancels of a bounded pass (R02c)', function (string $mine, ?string $sibling) {
+it('bounds a pass by attempts and moves past rows that keep throwing on the next tick (R02c)', function (string $mine, ?string $sibling) {
     $uuid = $mine === 'unrequested' ? afsubInterruptedRefund() : afsubClaimedCancel();
     // An id no counter or attempt binding reaches, so the hook picks out only this row.
     DB::table('afsub_refunds')->update(['id' => 50]);
@@ -953,10 +953,15 @@ it('reads past rows that keep throwing, so they cannot starve later cancels of a
     });
 
     $refunds = afsubRefunds();
-    $resumed = $refunds->resumeCancels(1);
+    // The failing row is first by id, so the bounded pass spends its one attempt on it and stops.
+    $first = $refunds->resumeCancels(1);
+    $stampedAt = DB::table('afsub_refunds')->where('id', 50)->value('cancel_resume_failed_at');
+    $second = $refunds->resumeCancels(1);
 
-    expect($resumed)->toBe(1)
-        ->and($refunds->resumeFailures())->toBe(1)
+    expect($first)->toBe(0)
+        ->and($stampedAt)->not->toBeNull()
+        ->and($second)->toBe(1)
+        ->and($refunds->resumeFailures())->toBe(0)
         ->and(DB::table('afsub_refunds')->where('kind', 'withdrawal')->value('provider_cancel'))->not->toBe($sibling)
         ->and(DB::table('afsub_refunds')->where('id', 50)->value('provider_cancel'))->toBe($mine === 'unrequested' ? null : 'requested');
 })->with([
