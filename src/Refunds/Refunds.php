@@ -494,6 +494,9 @@ final class Refunds
     {
         return DB::table(self::TABLE)->where('id', $refund->id)->where('cancel_attempt', $refund->cancel_attempt)
             ->where(static fn ($q) => $refund->provider_cancel === null ? $q->whereNull('provider_cancel') : $q->where('provider_cancel', $refund->provider_cancel))
+            // A requested claim also by its lease: two ticks reclaiming one stale claim must not both send.
+            ->when($refund->provider_cancel === 'requested', static fn ($q) => $refund->cancel_requested_at === null
+                ? $q->whereNull('cancel_requested_at') : $q->where('cancel_requested_at', $refund->cancel_requested_at))
             ->update(['provider_cancel' => $answer, 'cancel_attempt' => $attempt, 'updated_at' => Carbon::now()]
                 + ($answer === 'requested' ? ['cancel_requested_at' => $this->clock->now()] : [])) === 1;
     }

@@ -803,3 +803,20 @@ it('keeps a claimed cancel open when a billing state arrives during its call, an
         ->and(afsubCancelKeys())->toBe([])
         ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('requested');
 });
+
+it('lets only one of two ticks reclaim a stale claimed cancel: the later claim sees the renewed lease (review r02b-c)', function () {
+    $uuid = afsubClaimedCancel();
+    DB::table('afsub_subscriptions')->where('uuid', $uuid)->update(['connection_id' => 'gone']);
+    afsubAt('2027-01-10 12:20:00');
+    $read = DB::table('afsub_refunds')->first();
+    // The other tick, holding the same stale read, reclaimed it first and is calling the provider now.
+    DB::table('afsub_refunds')->update(['cancel_requested_at' => '2027-01-10T12:20:00.000Z']);
+
+    $cancel = new ReflectionMethod(Refunds::class, 'cancel');
+    $state = $cancel->invoke(afsubRefunds(), afsubRow($uuid), $read, 'tick');
+
+    expect($state)->toBe('requested')
+        ->and(DB::table('afsub_refunds')->first())->toMatchObject(['provider_cancel' => 'requested', 'cancel_attempt' => 1,
+            'cancel_requested_at' => '2027-01-10T12:20:00.000Z'])
+        ->and(afsubCancelKeys())->toBe([]);
+});
