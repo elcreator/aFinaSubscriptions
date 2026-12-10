@@ -473,7 +473,7 @@ it('keeps a provider cancel settled by a state applied during the call when the 
         'actor_id' => 'manager:1', 'status' => 'confirmed', 'provider_cancel' => 'requested', 'cancel_attempt' => 1, 'cancel_requested_at' => '2027-01-10T12:00:00.000Z']);
 
     Refunds::reconcileCancels((int) $row->id, 'canceled', '2027-01-10T12:00:01.000Z');
-    $answer = (new ReflectionMethod(Refunds::class, 'answered'))->invoke(afsubRefunds(), DB::table('afsub_refunds')->first(), 1, 'pending');
+    $answer = (new ReflectionMethod(Refunds::class, 'answered'))->invoke(afsubRefunds(), DB::table('afsub_refunds')->first(), 1, '2027-01-10T12:00:00.000Z', 'pending');
 
     expect($answer)->toBe('confirmed')
         ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed');
@@ -723,7 +723,7 @@ it('asks a stale claimed cancel again with the same key when the provider cannot
 });
 
 /** An earlier refund row of the subscription, on the first period, whose provider cancel stands at $cancel. */
-function afsubSiblingRefund(string $uuid, string $cancel): void
+function afsubSiblingRefund(string $uuid, ?string $cancel): void
 {
     $period = afsubPeriod('in_1');
     DB::table('afsub_refunds')->insert(['uuid' => 'cccccccc-0000-4000-8000-000000000002', 'subscription_id' => afsubRow($uuid)->id, 'period_id' => $period->id,
@@ -866,3 +866,105 @@ it('records the other refunds of the scan when one record cannot be read, and co
         ->and(DB::table('afsub_refunds')->where('kind', 'end_now')->value('status'))->toBe('failed')
         ->and(DB::table('afsub_refunds')->where('kind', 'withdrawal')->value('status'))->toBe('pending');
 });
+
+it('offers Retry on the member page for a cancel left to a sibling once that sibling no longer covers it (review r02c-0)', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubSiblingRefund($uuid, 'unknown');
+    afsubAt('2027-01-10 12:00:00');
+    afsubRefunds()->endNow($uuid, 'Ended');
+    $reads = Container::getInstance()->make(Reads::class);
+    $page = static fn () => $reads->member($uuid)['paid_periods'][1]['package_refund'];
+    $covered = $page();
+    DB::table('afsub_refunds')->where('kind', 'withdrawal')->update(['provider_cancel' => 'failed']);
+    $uncovered = $page();
+    afsubRemoteState($uuid, 'canceled', '2027-01-10T12:01:00.000Z');
+    DB::table('afsub_subscriptions')->where('uuid', $uuid)->update(['provider_status' => 'canceled']);
+    $canceled = $page();
+
+    expect($covered)->toMatchArray(['provider_cancel' => 'not_needed', 'cancel' => null])
+        ->and($uncovered)->toMatchArray(['provider_cancel' => 'not_needed', 'cancel' => 'uncovered'])
+        ->and($canceled['cancel'])->toBeNull()
+        ->and(afsubCancelKeys())->toBe([]);
+});
+
+it('keeps the cancel a reclaiming tick confirmed when the first call, past its lease, fails late with the same key (R02c)', function () {
+    $uuid = afsubClaimedCancel();
+    // The first call claimed attempt 1 at 12:00 and is still waiting for the provider.
+    $first = DB::table('afsub_refunds')->first();
+    $answered = new ReflectionMethod(Refunds::class, 'answered');
+    $armed = true;
+    // The first call throws while the tick's reclaimed call (same key, lease 12:20) is about to record its answer.
+    DB::connection()->beforeExecuting(static function (string $sql, array $bindings) use (&$armed, $answered, $first) {
+        if ($armed && str_starts_with($sql, 'update "afsub_refunds" set "provider_cancel"') && ($bindings[0] ?? null) === 'confirmed') {
+            $armed = false;
+            $answered->invoke(afsubRefunds(), $first, 1, '2027-01-10T12:00:00.000Z', 'error');
+        }
+    });
+    afsubAt('2027-01-10 12:20:00');
+
+    afsubTickNow();
+
+    expect($armed)->toBeFalse()
+        ->and(DB::table('afsub_refunds')->first())->toMatchObject(['provider_cancel' => 'confirmed', 'cancel_attempt' => 1])
+        ->and(afsubCancelKeys())->toHaveCount(1)
+        ->and(afsubCancelHealth())->toBe([0, 0]);
+});
+
+it('resumes the other cancels of the tick when one row throws, counts it, and resumes that one on the next tick (R02c)', function (string $mine, string $sibling, int $keys) {
+    $uuid = $mine === 'unrequested' ? afsubInterruptedRefund() : afsubClaimedCancel();
+    afsubSiblingRefund($uuid, 'requested');
+    afsubAt('2027-01-10 12:20:00');
+    // The first row of the pass (lower id, this one) throws on its claim; the sibling's stale claim comes after.
+    $armed = true;
+    DB::connection()->beforeExecuting(static function (string $sql, array $bindings) use (&$armed) {
+        if ($armed && str_starts_with($sql, 'update "afsub_refunds" set "provider_cancel"') && ($bindings[0] ?? null) === 'not_needed') {
+            $armed = false;
+
+            throw new RuntimeException('row broke');
+        }
+    });
+
+    $tick = afsubTickNow();
+    $siblingAfter = DB::table('afsub_refunds')->where('kind', 'withdrawal')->value('provider_cancel');
+    $next = afsubTickNow();
+
+    expect($tick)->toMatchArray(['cancels_resumed' => 1, 'cancel_resumes_failed' => 1])
+        ->and($siblingAfter)->toBe($sibling)
+        ->and($next)->toMatchArray(['cancels_resumed' => 1, 'cancel_resumes_failed' => 0])
+        ->and(DB::table('afsub_refunds')->where('kind', 'end_now')->value('provider_cancel'))->toBeIn(['confirmed', 'not_needed'])
+        ->and(afsubCancelKeys())->toHaveCount($keys);
+})->with([
+    'in the unrequested pass' => ['unrequested', 'confirmed', 1],
+    // Its own stale claim still covers the sibling, which is recorded not needed; the next tick asks this one.
+    'in the stale pass' => ['stale', 'not_needed', 1],
+]);
+
+it('bounds a pass by attempts and moves past rows that keep throwing on the next tick (R02c)', function (string $mine, ?string $sibling) {
+    $uuid = $mine === 'unrequested' ? afsubInterruptedRefund() : afsubClaimedCancel();
+    // An id no counter or attempt binding reaches, so the hook picks out only this row.
+    DB::table('afsub_refunds')->update(['id' => 50]);
+    afsubSiblingRefund($uuid, $sibling);
+    afsubAt('2027-01-10 12:20:00');
+    DB::connection()->beforeExecuting(static function (string $sql, array $bindings) {
+        if (str_starts_with($sql, 'update "afsub_refunds" set "provider_cancel"') && in_array(50, $bindings, true)) {
+            throw new RuntimeException('row broke');
+        }
+    });
+
+    $refunds = afsubRefunds();
+    // The failing row is first by id, so the bounded pass spends its one attempt on it and stops.
+    $first = $refunds->resumeCancels(1);
+    $stampedAt = DB::table('afsub_refunds')->where('id', 50)->value('cancel_resume_failed_at');
+    $second = $refunds->resumeCancels(1);
+
+    expect($first)->toBe(0)
+        ->and($stampedAt)->not->toBeNull()
+        ->and($second)->toBe(1)
+        ->and($refunds->resumeFailures())->toBe(0)
+        ->and(DB::table('afsub_refunds')->where('kind', 'withdrawal')->value('provider_cancel'))->not->toBe($sibling)
+        ->and(DB::table('afsub_refunds')->where('id', 50)->value('provider_cancel'))->toBe($mine === 'unrequested' ? null : 'requested');
+})->with([
+    'in the unrequested pass' => ['unrequested', null],
+    'in the stale pass' => ['stale', 'requested'],
+]);

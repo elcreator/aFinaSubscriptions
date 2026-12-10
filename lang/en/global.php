@@ -69,6 +69,7 @@ return [
     'ui_cancel_pending' => 'The provider has not confirmed the cancel yet: the member may still be billed.',
     'ui_cancel_failed' => 'The provider did not cancel: the member may still be billed. Retry to ask it again.',
     'ui_cancel_unrequested' => 'Access ended, but the provider cancel was never asked: the member may still be billed. The next scheduled pass asks it; Retry asks it now.',
+    'ui_cancel_uncovered' => 'This cancel was left to another refund of the subscription, whose cancel did not go through: the member may still be billed. Retry to ask the provider for this one.',
     'ui_notice_withdrawn' => 'The withdrawal was carried out: the rest of the first period was refunded and access ended.',
     'ui_failure_forbidden' => 'You may not refund. A refund needs subscriptions_refund and afina_refund.',
     'ui_failure_not_found' => 'No such subscription.',

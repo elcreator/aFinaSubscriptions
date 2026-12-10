@@ -180,13 +180,15 @@ Outcomes that come later are followed up:
 - A provider cancel answered `pending` (or not answered) is settled by the next subscription state: `canceled` confirms it; `active` or `past_due` observed after the request fails it. A repeat of the action reads the provider subscription once; there is no polling. Health counts pending (`cancel_pending`) and failed (`cancel_failed`) cancels.
 - A refund aFina reports as failed after it ended access leaves the member with neither access nor money: health counts it (`failed`) and the member page shows it.
 - If the process stops after a refund ended access but before the provider cancel was asked, health counts it (`cancel_unrequested`) and the member page shows it. The next tick asks that cancel once, with a key never sent before; it never asks the refund again. A cancel answered rejected or failed then waits for a Retry; the tick does not ask it again.
-- All three have a Retry button on the member page (both refund permissions), and the MCP tool `subscriptions.retry`. It asks again for that period only: a failed refund with a new key and the amount due less what was refunded of the payment since, a failed or unasked cancel with a new key. A confirmed refund or cancel is not asked again.
+- A cancel left to a sibling refund row (`not_needed`) whose own cancel then failed shows on the member page as not covered any more.
+- All four have a Retry button on the member page (both refund permissions), and the MCP tool `subscriptions.retry`. It asks again for that period only: a failed refund with a new key and the amount due less what was refunded of the payment since, a failed, unasked or no longer covered cancel with a new key. A confirmed refund or cancel is not asked again.
 - The operator gets one mail for each failed refund attempt (after access ended) and each failed cancel attempt, with a link to the member page (see Mails).
-- An answer is recorded only for the attempt (key) that asked, so a slow answer never overwrites a newer attempt.
+- An answer is recorded only for the attempt (key) that asked and under the claim it made, so a slow answer never overwrites a newer attempt, nor the answer of a tick that reclaimed a stale cancel with the same key.
 - A refund whose kernel record cannot be read is skipped by the tick's scan and counted (`refund_lookups_failed`, with a log warning on every tick); the other refunds are still recorded.
+- A provider cancel the tick cannot resume because its row throws is skipped and counted (`cancel_resumes_failed`, with a log warning); the other cancels are still resumed, and the next tick asks it again.
 
 Known limits (fail-closed on purpose):
-- A refund row whose cancel was left to a sibling row (`not_needed`) is asked again only by its Retry once that sibling's cancel failed; the tick does not ask it on its own, as it does not ask the failed sibling either. The failed sibling is what health and the operator mail report.
+- A refund row whose cancel was left to a sibling row (`not_needed`) is asked again only by its Retry once that sibling's cancel failed (the member page offers it). The tick does not ask it on its own: its key carries this row's uuid and attempt, never the sibling's, so the tick would send a second, separate cancel without a manager, as it does not ask the failed sibling either. The failed sibling is what health and the operator mail report.
 
 ## Mails
 
