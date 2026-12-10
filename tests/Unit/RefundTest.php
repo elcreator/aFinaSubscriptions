@@ -473,7 +473,7 @@ it('keeps a provider cancel settled by a state applied during the call when the 
         'actor_id' => 'manager:1', 'status' => 'confirmed', 'provider_cancel' => 'requested', 'cancel_attempt' => 1, 'cancel_requested_at' => '2027-01-10T12:00:00.000Z']);
 
     Refunds::reconcileCancels((int) $row->id, 'canceled', '2027-01-10T12:00:01.000Z');
-    $answer = (new ReflectionMethod(Refunds::class, 'answered'))->invoke(afsubRefunds(), DB::table('afsub_refunds')->first(), 1, 'pending');
+    $answer = (new ReflectionMethod(Refunds::class, 'answered'))->invoke(afsubRefunds(), DB::table('afsub_refunds')->first(), 1, '2027-01-10T12:00:00.000Z', 'pending');
 
     expect($answer)->toBe('confirmed')
         ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed');
@@ -886,4 +886,27 @@ it('offers Retry on the member page for a cancel left to a sibling once that sib
         ->and($uncovered)->toMatchArray(['provider_cancel' => 'not_needed', 'cancel' => 'uncovered'])
         ->and($canceled['cancel'])->toBeNull()
         ->and(afsubCancelKeys())->toBe([]);
+});
+
+it('keeps the cancel a reclaiming tick confirmed when the first call, past its lease, fails late with the same key (R02c)', function () {
+    $uuid = afsubClaimedCancel();
+    // The first call claimed attempt 1 at 12:00 and is still waiting for the provider.
+    $first = DB::table('afsub_refunds')->first();
+    $answered = new ReflectionMethod(Refunds::class, 'answered');
+    $armed = true;
+    // The first call throws while the tick's reclaimed call (same key, lease 12:20) is about to record its answer.
+    DB::connection()->beforeExecuting(static function (string $sql, array $bindings) use (&$armed, $answered, $first) {
+        if ($armed && str_starts_with($sql, 'update "afsub_refunds" set "provider_cancel"') && ($bindings[0] ?? null) === 'confirmed') {
+            $armed = false;
+            $answered->invoke(afsubRefunds(), $first, 1, '2027-01-10T12:00:00.000Z', 'error');
+        }
+    });
+    afsubAt('2027-01-10 12:20:00');
+
+    afsubTickNow();
+
+    expect($armed)->toBeFalse()
+        ->and(DB::table('afsub_refunds')->first())->toMatchObject(['provider_cancel' => 'confirmed', 'cancel_attempt' => 1])
+        ->and(afsubCancelKeys())->toHaveCount(1)
+        ->and(afsubCancelHealth())->toBe([0, 0]);
 });

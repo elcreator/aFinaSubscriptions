@@ -351,13 +351,14 @@ final class Refunds
         // A stale claim the read did not settle keeps its attempt, so its key: the kernel never sends one key twice.
         // Claims the attempt against the row as read: a concurrent click or a state applied meanwhile wins. Under the
         // subscription's lock, so two refund rows of one subscription never both send a cancel.
-        $claimed = DB::transaction(function () use ($row, $refund, $attempt) {
+        $lease = $this->clock->now();
+        $claimed = DB::transaction(function () use ($row, $refund, $attempt, $lease) {
             DB::table(SubscriptionStore::TABLE)->where('id', $row->id)->lockForUpdate()->first();
             $covered = DB::table(self::TABLE)->where('subscription_id', $row->id)->where('id', '<>', $refund->id)
                 ->whereIn('provider_cancel', self::CANCEL_COVERS)->exists();
 
             return $covered ? ($this->claim($refund, 'not_needed', (int) $refund->cancel_attempt) ? 'not_needed' : null)
-                : ($this->claim($refund, 'requested', $attempt) ? 'requested' : null);
+                : ($this->claim($refund, 'requested', $attempt, $lease) ? 'requested' : null);
         });
 
         if ($claimed !== 'requested') {
@@ -370,10 +371,10 @@ final class Refunds
         try {
             $answer = ($this->recurring)()->cancel($context ?? throw new \RuntimeException('No connection.'), (string) $row->subscription_ref, false, 'afsub:refund_cancel:' . $refund->uuid . ':' . $attempt);
         } catch (\Throwable) {
-            return $this->answered($refund, $attempt, $resend ? 'unknown' : 'error');
+            return $this->answered($refund, $attempt, $lease, $resend ? 'unknown' : 'error');
         }
 
-        return $this->answered($refund, $attempt, match ($answer->status) {
+        return $this->answered($refund, $attempt, $lease, match ($answer->status) {
             OutcomeStatus::CONFIRMED => 'confirmed',
             OutcomeStatus::PENDING => 'pending',
             OutcomeStatus::REJECTED => 'rejected',
@@ -516,7 +517,7 @@ final class Refunds
         return $this->lookupFailures;
     }
 
-    private function claim(object $refund, string $answer, int $attempt): bool
+    private function claim(object $refund, string $answer, int $attempt, ?string $lease = null): bool
     {
         return DB::table(self::TABLE)->where('id', $refund->id)->where('cancel_attempt', $refund->cancel_attempt)
             ->where(static fn ($q) => $refund->provider_cancel === null ? $q->whereNull('provider_cancel') : $q->where('provider_cancel', $refund->provider_cancel))
@@ -524,13 +525,16 @@ final class Refunds
             ->when($refund->provider_cancel === 'requested', static fn ($q) => $refund->cancel_requested_at === null
                 ? $q->whereNull('cancel_requested_at') : $q->where('cancel_requested_at', $refund->cancel_requested_at))
             ->update(['provider_cancel' => $answer, 'cancel_attempt' => $attempt, 'updated_at' => Carbon::now()]
-                + ($answer === 'requested' ? ['cancel_requested_at' => $this->clock->now()] : [])) === 1;
+                + ($answer === 'requested' ? ['cancel_requested_at' => $lease ?? $this->clock->now()] : [])) === 1;
     }
 
-    /** Records the answer unless a state applied during the call settled the attempt already. */
-    private function answered(object $refund, int $attempt, string $answer): string
+    /**
+     * Records the answer unless a state applied during the call settled the attempt already. Only under the lease this
+     * call claimed: a stale claim reclaimed by another call keeps the key, so the attempt alone does not tell them apart.
+     */
+    private function answered(object $refund, int $attempt, string $lease, string $answer): string
     {
-        DB::table(self::TABLE)->where('id', $refund->id)->where('cancel_attempt', $attempt)->where('provider_cancel', 'requested')
+        DB::table(self::TABLE)->where('id', $refund->id)->where('cancel_attempt', $attempt)->where('provider_cancel', 'requested')->where('cancel_requested_at', $lease)
             ->update(['provider_cancel' => $answer, 'updated_at' => Carbon::now()]);
 
         return $this->cancelState($refund);

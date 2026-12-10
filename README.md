@@ -183,7 +183,7 @@ Outcomes that come later are followed up:
 - A cancel left to a sibling refund row (`not_needed`) whose own cancel then failed shows on the member page as not covered any more.
 - All four have a Retry button on the member page (both refund permissions), and the MCP tool `subscriptions.retry`. It asks again for that period only: a failed refund with a new key and the amount due less what was refunded of the payment since, a failed, unasked or no longer covered cancel with a new key. A confirmed refund or cancel is not asked again.
 - The operator gets one mail for each failed refund attempt (after access ended) and each failed cancel attempt, with a link to the member page (see Mails).
-- An answer is recorded only for the attempt (key) that asked, so a slow answer never overwrites a newer attempt.
+- An answer is recorded only for the attempt (key) that asked and under the claim it made, so a slow answer never overwrites a newer attempt, nor the answer of a tick that reclaimed a stale cancel with the same key.
 - A refund whose kernel record cannot be read is skipped by the tick's scan and counted (`refund_lookups_failed`, with a log warning on every tick); the other refunds are still recorded.
 
 Known limits (fail-closed on purpose):
