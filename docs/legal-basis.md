@@ -105,7 +105,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 - **Version:** 02011L0083-20260927.
 - **Checked:** 2026-12-08.
 - **Source:** https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:02011L0083-20260927
-- **Used in:** `WithdrawalWindow::proRata()`; `Refunds::withdraw()`, which refunds the rest; config `withdrawal.subscription_mode`; lang `withdrawal_text_service`.
+- **Used in:** `WithdrawalWindow::proRata()`; `Refunds::withdraw()`, which refunds the rest less refunds of the payment already made; config `withdrawal.subscription_mode`; lang `withdrawal_text_service`.
 
 ### LB-SK-CONSUMER-21-5: the consumer pays for what was actually provided
 
@@ -127,7 +127,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 - **Summary:** The proportionate amount for a subscription is in principle calculated pro rata temporis. A separately priced, separately supplied service may be taken into account. C-234/25, paragraphs 50–52, adds the value of content actually accessed.
 - **Checked:** 2026-12-08.
 - **Source:** https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:62019CJ0641
-- **Used in:** `WithdrawalWindow::proRata()`, which is time-based, and `Refunds::withdraw()`, which refunds what it leaves.
+- **Used in:** `WithdrawalWindow::proRata()`, which is time-based, and `Refunds::withdraw()`, which refunds what it leaves, less refunds of the payment already made.
 - **Default chosen:** time only. Whether to weigh accessed content is an owner question.
 
 ### LB-EU-CRD-16-A: a service exception only after full performance (EU)
