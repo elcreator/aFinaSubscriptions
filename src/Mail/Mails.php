@@ -3,6 +3,7 @@
 namespace Elcreator\aFinaSubscriptions\Mail;
 
 use Carbon\Carbon;
+use Elcreator\aFinaSubscriptions\History\History;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Settings;
 use Elcreator\aFinaSubscriptions\State\Status;
@@ -230,7 +231,10 @@ final class Mails
                 return [self::text('mail_dunning_subject', $replace), self::text('mail_dunning_body', $replace)];
 
             case self::CANCEL:
-                if ($row->status !== Status::CANCELED || !(bool) $row->cancel_at_period_end) {
+                // A status change after this cancel (a resume, maybe a new cancel with its own mail) supersedes it.
+                if ($row->status !== Status::CANCELED || !(bool) $row->cancel_at_period_end
+                    || DB::table(History::TABLE)->where('subscription_id', $mail->subscription_id)->where('kind', History::STATUS)
+                        ->where('id', '>', (int) substr((string) $mail->ref, 1))->exists()) {
                     return null;
                 }
 

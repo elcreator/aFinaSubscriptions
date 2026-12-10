@@ -179,6 +179,20 @@ it('confirms a cancel at the period end once per cancellation', function () {
         ->and($this->mailer->sent[0]['body'])->toContain('2027-01-06');
 });
 
+it('skips a cancel confirmation still pending when the cancel was taken back and made again', function () {
+    $uuid = afsubActive();
+    afsubSubscriptions()->cancel($uuid, true, 'u');
+    afsubDeliver();
+    afsubSubscriptions()->resume($uuid, 'u');
+    afsubDeliver();
+    afsubSubscriptions()->cancel($uuid, true, 'u');
+    afsubDeliver();
+    afsubTick();
+
+    expect(array_column(afsubMails('cancel'), 1))->toBe(['skipped', 'sent'])
+        ->and($this->mailer->sent)->toHaveCount(1);
+});
+
 it('keeps a mail pending with a back-off while the mailer fails, then sends it once', function () {
     afsubPastDue();
     $this->mailer->fail = true;
