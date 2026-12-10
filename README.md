@@ -182,6 +182,8 @@ Outcomes that come later are followed up:
 - Both have a Retry button on the member page (both refund permissions). It asks again for that period only: a failed refund with a new key and the amount due less what was refunded of the payment since, a failed cancel with a new key.
 - An answer is recorded only for the attempt (key) that asked, so a slow answer never overwrites a newer attempt.
 
+Known limit: if the process stops after a refund ended access but before the provider cancel was asked, the cancel stays unrecorded. Health does not count it and the member page offers no Retry for it, so the provider may keep billing. Until this is resumed automatically, check the provider subscription of a member whose access a refund ended, and cancel it in the provider's dashboard if it is still active.
+
 ## Mails
 
 The package mails members through the site's mail settings (`evo()->sendmail()`), to the e-mail of the web user. Each mail goes out once per subscription and occasion (`afsub_mails`):
