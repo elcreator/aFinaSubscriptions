@@ -439,6 +439,7 @@ final class Refunds
      * moves here. A cancel answered rejected or failed leaves this list and waits for a manager's Retry.
      *
      * A row that throws is skipped and counted (resumeFailures()), never stopping the others; the next tick asks it again.
+     * Each pass reads on past failing rows and stops after $limit handled ones, so failures cannot starve later rows.
      *
      * @return int cancels asked or settled
      */
@@ -447,7 +448,11 @@ final class Refunds
         $count = 0;
         $this->resumeFailures = 0;
 
-        foreach (self::unrequestedCancels()->orderBy('r.id')->limit($limit)->get() as $refund) {
+        foreach (self::unrequestedCancels()->lazyById(100, 'r.id', 'id') as $refund) {
+            if ($count >= $limit) {
+                break;
+            }
+
             try {
                 $row = $this->store->find((int) $refund->subscription_id);
 
@@ -467,16 +472,22 @@ final class Refunds
         }
 
         // Each recovery claims the attempt again (a new cancel_requested_at), so it leaves this list for another stale period.
+        $handled = 0;
         $stale = DB::table(self::TABLE)->where('provider_cancel', 'requested')
-            ->where('cancel_requested_at', '<', Time::addMinutes($this->clock->now(), -self::CANCEL_STALE_MINUTES))->orderBy('id')->limit($limit)->get();
+            ->where('cancel_requested_at', '<', Time::addMinutes($this->clock->now(), -self::CANCEL_STALE_MINUTES))->lazyById(100);
 
         foreach ($stale as $refund) {
+            if ($handled >= $limit) {
+                break;
+            }
+
             try {
                 $row = $this->store->find((int) $refund->subscription_id);
 
                 if ($row !== null) {
                     $this->cancel($row, $refund, Ticker::ACTOR);
                     $count++;
+                    $handled++;
                 }
             } catch (\Throwable) {
                 $this->resumeFailures++;

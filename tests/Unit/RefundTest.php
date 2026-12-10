@@ -723,7 +723,7 @@ it('asks a stale claimed cancel again with the same key when the provider cannot
 });
 
 /** An earlier refund row of the subscription, on the first period, whose provider cancel stands at $cancel. */
-function afsubSiblingRefund(string $uuid, string $cancel): void
+function afsubSiblingRefund(string $uuid, ?string $cancel): void
 {
     $period = afsubPeriod('in_1');
     DB::table('afsub_refunds')->insert(['uuid' => 'cccccccc-0000-4000-8000-000000000002', 'subscription_id' => afsubRow($uuid)->id, 'period_id' => $period->id,
@@ -938,4 +938,28 @@ it('resumes the other cancels of the tick when one row throws, counts it, and re
     'in the unrequested pass' => ['unrequested', 'confirmed', 1],
     // Its own stale claim still covers the sibling, which is recorded not needed; the next tick asks this one.
     'in the stale pass' => ['stale', 'not_needed', 1],
+]);
+
+it('reads past rows that keep throwing, so they cannot starve later cancels of a bounded pass (R02c)', function (string $mine, ?string $sibling) {
+    $uuid = $mine === 'unrequested' ? afsubInterruptedRefund() : afsubClaimedCancel();
+    // An id no counter or attempt binding reaches, so the hook picks out only this row.
+    DB::table('afsub_refunds')->update(['id' => 50]);
+    afsubSiblingRefund($uuid, $sibling);
+    afsubAt('2027-01-10 12:20:00');
+    DB::connection()->beforeExecuting(static function (string $sql, array $bindings) {
+        if (str_starts_with($sql, 'update "afsub_refunds" set "provider_cancel"') && in_array(50, $bindings, true)) {
+            throw new RuntimeException('row broke');
+        }
+    });
+
+    $refunds = afsubRefunds();
+    $resumed = $refunds->resumeCancels(1);
+
+    expect($resumed)->toBe(1)
+        ->and($refunds->resumeFailures())->toBe(1)
+        ->and(DB::table('afsub_refunds')->where('kind', 'withdrawal')->value('provider_cancel'))->not->toBe($sibling)
+        ->and(DB::table('afsub_refunds')->where('id', 50)->value('provider_cancel'))->toBe($mine === 'unrequested' ? null : 'requested');
+})->with([
+    'in the unrequested pass' => ['unrequested', null],
+    'in the stale pass' => ['stale', 'requested'],
 ]);
