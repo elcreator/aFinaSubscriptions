@@ -17,7 +17,6 @@ use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Security\Gate;
-use Elcreator\aFinaSubscriptions\Security\Permissions;
 use Elcreator\aFinaSubscriptions\Subscriptions\StateApplier;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionRefused;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
@@ -92,7 +91,7 @@ final class Refunds
      */
     public function endNow(string $subscriptionId, string $reason, string $channel = 'manager'): RefundReceipt
     {
-        $this->gate->require(Permissions::REFUND);
+        $this->gate->requireRefund();
         $reason = self::reason($reason);
         $row = $this->store->findByUuid($subscriptionId) ?? throw new SubscriptionRefused('not_found');
         $period = DB::table(PeriodSettler::TABLE)->where('subscription_id', $row->id)->where('status', PeriodSettler::ALLOCATED)
@@ -111,7 +110,7 @@ final class Refunds
      */
     public function withdraw(string $subscriptionId, string $withdrawnAt, string $reason, string $channel = 'manager'): RefundReceipt
     {
-        $this->gate->require(Permissions::REFUND);
+        $this->gate->requireRefund();
         $reason = self::reason($reason);
         $row = $this->store->findByUuid($subscriptionId) ?? throw new SubscriptionRefused('not_found');
 

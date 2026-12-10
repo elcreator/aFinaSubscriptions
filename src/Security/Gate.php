@@ -48,6 +48,18 @@ final class Gate
         }
     }
 
+    /**
+     * Both refund keys, before any refund action: one that sends nothing to the kernel (covered, already confirmed)
+     * still ends access and billing.
+     *
+     * @throws Forbidden
+     */
+    public function requireRefund(): void
+    {
+        $this->require(Permissions::REFUND);
+        $this->require(Permissions::KERNEL_REFUND);
+    }
+
     /** @param string $channel manager or mcp */
     public function actorId(string $channel): string
     {

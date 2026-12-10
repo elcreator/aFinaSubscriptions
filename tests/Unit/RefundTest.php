@@ -127,6 +127,13 @@ it('refuses without the package refund permission, and changes nothing when the 
 
     afsubManager(['subscriptions_view', 'subscriptions_refund']);
 
+    expect(afsubCaught(fn () => afsubRefunds()->endNow($uuid, 'No kernel key')))->toBeInstanceOf(Forbidden::class)
+        ->and(DB::table('afsub_refunds')->count())->toBe(0);
+
+    // A package gate that lets the call through while the kernel's session still lacks afina_refund.
+    $this->app->instance(Elcreator\aFinaSubscriptions\Security\Gate::class, new Elcreator\aFinaSubscriptions\Security\Gate(static fn () => true, static fn () => 1));
+    $this->app->forgetInstance(Refunds::class);
+
     expect(afsubRefusal(fn () => afsubRefunds()->endNow($uuid, 'No kernel key')))->toBe('refund_refused')
         ->and(afsubCaught(fn () => afsubRefunds()->endNow($uuid, 'No kernel key'))->providerCode)->toBe('permission_denied')
         ->and(afsubRow($uuid)->status)->toBe('active')
@@ -275,4 +282,26 @@ it('does not refund a period twice when a withdrawal follows a refund of the sam
 
     expect($again->kind)->toBe('end_now')
         ->and(afsubMock()->refunds)->toHaveCount(1);
+});
+
+it('needs the kernel refund key too when nothing is sent to the kernel: covered or already confirmed', function () {
+    $uuid = afsubRenewed();
+    afsubDashboardRefund('in_2', 690, 're_dash_all');
+    afsubManager(['subscriptions_view', 'subscriptions_refund']);
+
+    expect(afsubCaught(fn () => afsubRefunds()->endNow($uuid, 'Covered')))->toBeInstanceOf(Forbidden::class)
+        ->and(afsubCaught(fn () => afsubRefunds()->withdraw($uuid, '2027-01-06T10:00:00.000Z', 'Covered')))->toBeInstanceOf(Forbidden::class)
+        ->and(afsubRow($uuid)->status)->toBe('active')
+        ->and(DB::table('afsub_refunds')->count())->toBe(0)
+        ->and(collect(afsubMock()->subscriptionCalls)->where('method', 'cancel')->count())->toBe(0);
+
+    $this->app = afsubBoot();
+    $confirmed = afsubRenewed();
+    afsubManager();
+    afsubRefunds()->endNow($confirmed, 'Charged by mistake');
+    DB::table('afsub_refunds')->update(['provider_cancel' => null]);
+    afsubManager(['subscriptions_view', 'subscriptions_refund']);
+
+    expect(afsubCaught(fn () => afsubRefunds()->endNow($confirmed, 'Again')))->toBeInstanceOf(Forbidden::class)
+        ->and(collect(afsubMock()->subscriptionCalls)->where('method', 'cancel')->count())->toBe(1);
 });

@@ -108,3 +108,17 @@ it('refuses the refund to a manager without the refund permission, even with mcp
         ->and($refused)->toMatchArray(['error' => 'forbidden', 'status' => 403])
         ->and(afsubMock()->refunds)->toBe([]);
 });
+
+it('refuses the refund without afina_refund even when the payment holds nothing to send', function () {
+    $uuid = afsubRenewed();
+    afsubDashboardRefund('in_2', 690, 're_dash_all');
+    AfsubTestCore::$permissions = ['subscriptions_view', 'subscriptions_refund'];
+    CallPermissions::$destructive = true;
+
+    [$error, $refused] = afsubCall(RefundTool::class, ['subscription' => $uuid, 'reason' => 'Agent']);
+
+    expect($error)->toBeTrue()
+        ->and($refused)->toMatchArray(['error' => 'forbidden', 'status' => 403])
+        ->and(afsubRow($uuid)->status)->toBe('active')
+        ->and(Illuminate\Support\Facades\DB::table('afsub_refunds')->count())->toBe(0);
+});
