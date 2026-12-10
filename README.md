@@ -4,9 +4,11 @@ Subscriptions for Evolution CMS 3.5 on the aFina kernel. The site lists its plan
 
 - keeps the state of each subscription;
 - writes one order for every paid billing period;
-- publishes the member's level, and the allowances of each period, for other packages.
+- publishes the member's level, and the allowances of each period, for other packages;
+- shows plans, subscribers and each member's history in a manager module, refunds a period through aFina, and mails members about failed payments, cancellations and their withdrawal consent;
+- offers subscriptions to AI agents through eMCP.
 
-The package has no screens and never charges anyone itself. It publishes a level; deciding what that level unlocks is up to the consuming package.
+The package never charges anyone itself. It publishes a level; deciding what that level unlocks is up to the consuming package.
 
 ## Requirements
 
@@ -79,7 +81,7 @@ The package stores the mode, the consent time, the text version, the withdrawal 
 - `state($subscriptionId)`: whether the window is open. It runs from the conclusion of the contract, that is the first paid period. Renewals and plan changes open no new window (LB-CJEU-C-565-22). In `content` mode it is never open. A time before the conclusion is not in the window (`before_conclusion`).
 - `proRata($subscriptionId, $withdrawnAt)`: what the consumer owes for the first period, pro rata temporis (LB-CJEU-C-641-19), and what to refund. It returns null whenever the window is not open at `$withdrawnAt`, including before the conclusion.
 
-The refund itself, and the withdrawal function of the online interface (LB-SK-CONSUMER-20A), belong to R02 and the site.
+A manager carries out a declared withdrawal with its pro-rata refund (see [Refunds](#refunds)). The consumer's withdrawal function of the online interface (LB-SK-CONSUMER-20A) is the site's.
 
 **Confirmation.** The consumer must get a confirmation on a durable medium no later than the start of access (LB-SK-CONSUMER-17-12-B).
 
@@ -89,7 +91,7 @@ The refund itself, and the withdrawal function of the online interface (LB-SK-CO
 - Delivery is at least once: a listener tells repeats apart by `subscription_id`.
 - Without any listener nothing is sent, no attempt counts and `announce_error` is `no_listener`.
 - The tick reports undelivered confirmations as `unannounced` and logs a warning while there are any.
-- A mail sender, such as the shop's order mail or the site, listens to it. Who sends the confirmation is an owner question.
+- The package's own mail listener sends it (see [Mails](#mails)) once the consent is linked to the initial period's order; only then is a confirmation claimed.
 
 **Retention.** Consent evidence holds only the minimal data (LB-EU-GDPR-5-1-CE). It is purged by the tick `withdrawal.retention_years` (3) years after the subscription ended, or after the consent of a checkout that was never concluded (LB-SK-CIVIL-101).
 
@@ -139,6 +141,64 @@ Each paid invoice becomes one period: one order, then `SubscriptionInvoices::all
 - **sCommerce orders** have one virtual line: the plan SKU, the invoice amount and currency, and a tax split from `tax.rate_bp`. They also carry `meta.integration.environment` and the connection's aFina payment method.
 - **Never paid:** a period in another currency, of an unknown plan, or whose payment was already allocated elsewhere is flagged for attention and gives no access for its time.
 - **Proration:** the extra charge of an upgrade (`billing_reason = update`) is its own period.
+
+## Manager module
+
+The module **Subscriptions** (under Modules) has three views:
+
+- **Plans:** each plan's level, interval, price, SKU, provider price id per environment (the aFina mapping `plan_price`, else `price_refs`), allowances and how many subscriptions give access through it.
+- **Subscribers:** linked subscriptions, newest first, filtered by status or user id: plan, status, period end, grace end and access end. A member appears by user id and a masked e-mail.
+- **Member:** one subscription: its state, the withdrawal window, its paid periods with their orders and refunds (aFina's and the provider's own), the mails sent, and the history: checkout, paid periods, status and plan changes, failed attempts, refunds and the end of access.
+
+### Permissions
+
+| key | gives |
+|---|---|
+| `subscriptions_view` | the module |
+| `subscriptions_manage` | reserved for changes other than refunds |
+| `subscriptions_refund` | the refund and withdrawal forms; aFina's `afina_refund` is needed as well, and the forms are shown only with both |
+
+A migration registers the keys, gives the Administrator role all three, and adds the role **Membership manager**: `subscriptions_view`, aFina's `afina_view` (aFina's Payments and Deliveries), `exec_module` and the manager basics, and no refund key. aFina's `afina_refund` is never granted by this package: the site owner grants it.
+
+### Refunds
+
+`Elcreator\aFinaSubscriptions\Refunds\Refunds`, used by the module and the MCP tool. Money goes back only through aFina's `PaymentRefunder`, which calls the provider's `Refundable`. A renewal paid only by notification is refundable once its period is allocated.
+
+- **Refund last invoice and end now** (`endNow($subscriptionId, $reason)`): refunds the last accepted period with a charge, then ends access at once and asks the provider to cancel now. Earlier periods keep their money. The reason is required and kept with the refund.
+- **Withdrawal** (`withdraw($subscriptionId, $withdrawnAt, $reason)`), in `service` mode only: the consumer withdrew at `$withdrawnAt` (not later than now) within the window. It refunds what `WithdrawalWindow::proRata()` leaves of the first period (LB-EU-CRD-14-3, LB-SK-CONSUMER-21-5, LB-CJEU-C-641-19), then ends access and asks the provider to cancel. Outside the window it is refused with `withdrawal_closed`, in `content` mode with `withdrawal_waived`.
+
+Never twice:
+
+- There is one package refund per period (`afsub_refunds`). Its amount and kernel key are stored before aFina is asked, so a crash or a second click asks again with the same key and amount, and aFina returns the same refund.
+- The amount is what the payment still holds. A refund made in the provider's dashboard counts, so the remainder is refunded, or nothing (`covered`) when it took everything.
+- A refusal by aFina before anything was reserved (no `afina_refund`, say) changes nothing and may be retried. A refund the provider failed keeps access; a retry gets a new key.
+
+Access ends once aFina holds the refund (requested, pending, unknown or confirmed). The subscription is then `ended` for good (`revoked_at`): no later provider state or payment gives access or an allowance again. The provider cancel is a manager's explicit action; the package still never cancels on its own.
+
+## Mails
+
+The package mails members through the site's mail settings (`evo()->sendmail()`), to the e-mail of the web user. Each mail goes out once per subscription and occasion (`afsub_mails`):
+
+| mail | when | once per |
+|---|---|---|
+| dunning | a renewal failed: on each day of `mails.dunning_days` (0 and 3) from the first failed attempt, while the subscription is past due or in grace; after missed ticks only the latest due day | failure series and day |
+| cancel | the provider confirmed a cancel at the period end | cancellation (a cancel after a resume is confirmed again) |
+| consent | the confirmation of the withdrawal consent on a durable medium (LB-SK-CONSUMER-17-12-B) | subscription |
+
+- A mail counts as sent only after the mailer returned. A failure keeps it pending, with the error code and a back-off.
+- A mail whose occasion passed before it went out (the member paid, the cancel was taken back) is skipped.
+- The consent confirmation is the package's own listener of `aFinaSubscriptions.ConsentRecorded`. It waits until the consent is linked to the order of the initial period, so it never goes out without that order. When the mail fails, the listener throws, so the outbox keeps the confirmation pending and retries it.
+- `mails.enabled = false` turns all three off; a site that sends the confirmation itself then listens to the event.
+
+## MCP tools
+
+With eMCP installed (and its permission and destructive markers), the package registers three tools on the server `mcp.server` (`content`):
+
+| tool | permission | does |
+|---|---|---|
+| `subscriptions.health` | `subscriptions_view` | read only: counts per status, past-due and grace subscriptions, those whose access ends within `days` (7), undelivered consent confirmations, failing mails, open refunds |
+| `subscriptions.member` | `subscriptions_view` | read only: one subscription by id or user id, as on the member page; the e-mail is masked |
+| `subscriptions.refund` | `subscriptions_refund` (and `afina_refund`) | destructive: refund last invoice and end now, with a reason. Refused without eMCP's destructive tools and the `mcp:destructive` scope, also on an eMCP that does not gate it |
 
 ## Events
 
@@ -195,7 +255,8 @@ If the policy hides members the consumer needs, it fails permanently with `MINIM
 - settles waiting periods;
 - re-applies allocations that the kernel only reserved, from the package's own periods, least recently tried first (the kernel's `held()` has no cursor, so unrelated held invoices could fill its page);
 - retries due `aFinaSubscriptions.ConsentRecorded` confirmations and counts those still undelivered (`unannounced`);
-- purges consent evidence past its retention.
+- purges consent evidence past its retention;
+- queues the dunning mails that fell due and sends due mails.
 
 ## Tests
 

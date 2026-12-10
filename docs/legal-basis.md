@@ -105,7 +105,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 - **Version:** 02011L0083-20260927.
 - **Checked:** 2026-12-08.
 - **Source:** https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:02011L0083-20260927
-- **Used in:** `WithdrawalWindow::proRata()`; config `withdrawal.subscription_mode`; lang `withdrawal_text_service`.
+- **Used in:** `WithdrawalWindow::proRata()`; `Refunds::withdraw()`, which refunds the rest; config `withdrawal.subscription_mode`; lang `withdrawal_text_service`.
 
 ### LB-SK-CONSUMER-21-5: the consumer pays for what was actually provided
 
@@ -117,7 +117,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 - **Version:** consolidated, in force from 2026-07-31.
 - **Checked:** 2026-12-08.
 - **Source:** https://www.slov-lex.sk/ezbierky/pravne-predpisy/SK/ZZ/2024/108/
-- **Used in:** `WithdrawalWindow::proRata()`; config `withdrawal.subscription_mode`.
+- **Used in:** `WithdrawalWindow::proRata()`; `Refunds::withdraw()`; config `withdrawal.subscription_mode`.
 
 ### LB-CJEU-C-641-19: pro rata temporis as the starting point
 
@@ -127,7 +127,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 - **Summary:** The proportionate amount for a subscription is in principle calculated pro rata temporis. A separately priced, separately supplied service may be taken into account. C-234/25, paragraphs 50–52, adds the value of content actually accessed.
 - **Checked:** 2026-12-08.
 - **Source:** https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:62019CJ0641
-- **Used in:** `WithdrawalWindow::proRata()`, which is time-based.
+- **Used in:** `WithdrawalWindow::proRata()`, which is time-based, and `Refunds::withdraw()`, which refunds what it leaves.
 - **Default chosen:** time only. Whether to weigh accessed content is an owner question.
 
 ### LB-EU-CRD-16-A: a service exception only after full performance (EU)
@@ -213,8 +213,9 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 - **Used in:**
   - `Consents::RECORDED_EVENT` (`aFinaSubscriptions.ConsentRecorded`), fired when the first period is accepted, that is when access starts;
   - `Consents::due()` and `Consents::announce()`, the outbox that keeps the confirmation pending until every listener took it;
-  - `Consents::confirmation()`, the data for the confirmation.
-- **Open:** Who sends the confirmation (the shop's order mail or the site) is an owner question.
+  - `Consents::confirmation()`, the data for the confirmation;
+  - `Mails::consentRecorded()`, the package's own listener, which mails it to the member once, and only once the consent is linked to the order of the initial period.
+- **Default chosen (R02):** the package sends the confirmation itself (`mails.enabled`). The owner confirms; a site that sends it another way turns the package mails off and listens to the event.
 
 ### LB-SK-CONSUMER-20A: withdrawal through the online interface
 
@@ -226,7 +227,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 - **Version:** consolidated, in force from 2026-07-31.
 - **Checked:** 2026-12-08.
 - **Source:** https://www.slov-lex.sk/ezbierky/pravne-predpisy/SK/ZZ/2024/108/
-- **Used in:** nothing yet. R01 has no screens; the withdrawal function and the refund belong to R02 and the site. `WithdrawalWindow` gives them the window and the amount.
+- **Used in:** `Refunds::withdraw()` and the manager module's withdrawal form: a manager carries out a withdrawal the consumer declared, with the time it was declared. The online withdrawal function itself, the consumer's button, is the site's; `WithdrawalWindow` gives it the window and the amount.
 
 ## Tax
 
@@ -288,7 +289,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 
 1. **Subscriptions follow the service rules.** `withdrawal.subscription_mode = service` is the default; `content` is for offers of stable, specified content only.
 2. **The pro-rata amount is time-based** (LB-CJEU-C-641-19). Should the value of content actually accessed count, as C-234/25 paragraphs 50–52 allow?
-3. **Who sends the confirmation on a durable medium** (LB-SK-CONSUMER-17-12-B)? The package fires `aFinaSubscriptions.ConsentRecorded` with the data.
+3. **The package sends the confirmation on a durable medium** (LB-SK-CONSUMER-17-12-B) itself, by mail, once the initial period has its order. The event `aFinaSubscriptions.ConsentRecorded` still carries the data for any other sender.
 4. **Consent evidence is kept for 3 years after the end** (LB-SK-CIVIL-101), then purged.
-5. **The withdrawal function** (LB-SK-CONSUMER-20A) and the refund belong to R02 and the site. The detailed duties of § 20a and § 15 ods. 1 písm. f) are unverified.
+5. **The withdrawal function** (LB-SK-CONSUMER-20A): R02 lets a manager carry out a declared withdrawal and refunds pro rata; the consumer's online function is the site's, and its refund still needs a manager (the kernel's refund permission is a manager's). The detailed duties of § 20a and § 15 ods. 1 písm. f) are unverified.
 6. **The checkout box is required in both modes.** Under the service rules, a consumer who does not ask for an immediate start could instead buy access starting after the withdrawal period; the package does not offer that.

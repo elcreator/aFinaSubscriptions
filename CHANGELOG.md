@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Manager module Subscriptions: Plans, Subscribers and a member page with paid periods, refunds, mails and the history.
+- Permissions `subscriptions_view`, `subscriptions_manage` and `subscriptions_refund`; the role Membership manager sees subscribers, payments and deliveries without refunds.
+- Refund last invoice and end now, with a reason, through aFina's PaymentRefunder: one refund per period, never twice, also after a refund made in the provider's dashboard. Access ends at once and stays ended.
+- A withdrawal in service mode refunds the pro-rata rest of the first period and ends access.
+- Mails: dunning on days 0 and 3, cancel confirmation and the consent confirmation, each once.
+- The consent confirmation waits for the initial period's order.
+- MCP tools `subscriptions.health`, `subscriptions.member` and `subscriptions.refund` (needs `mcp:destructive`).
+
 ## 0.1.0
 
 - Plans and levels from config. Provider prices come from aFina mappings or config.
