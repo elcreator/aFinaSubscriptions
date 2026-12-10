@@ -189,3 +189,26 @@ it('registers the permissions, gives the administrator all three and adds a memb
         ->and($grants((int) $role))->toBe(['afina_view', 'change_password', 'exec_module', 'frames', 'home', 'logout', 'subscriptions_view'])
         ->and($grants((int) $role))->not->toContain('afina_refund')->not->toContain('subscriptions_refund');
 });
+
+it('warns when the provider did not take the cancel after a refund', function () {
+    $uuid = afsubActive();
+    afsubAs(AFSUB_ADMIN);
+    afsubMock()->subscriptions = [];
+
+    $done = afsubPost('refund', ['subscription' => $uuid, 'reason' => 'Customer request']);
+    $page = afsubGet(['member' => $uuid, 'notice' => 'cancel_failed'])->getContent();
+
+    expect($done->headers->get('Location'))->toEndWith('&notice=cancel_failed')
+        ->and($page)->toContain('did not take the cancel')->toContain('Provider cancel: rejected');
+});
+
+it('boots: registers the module views, the consent listener and the MCP tools', function () {
+    require_once dirname(__DIR__) . '/Support/McpStubs.php';
+    $this->app->instance(EvolutionCMS\eMCP\Services\ToolRegistry::class, $registry = new EvolutionCMS\eMCP\Services\ToolRegistry());
+
+    (new Elcreator\aFinaSubscriptions\aFinaSubscriptionsServiceProvider($this->app))->boot();
+
+    expect($this->app['events']->hasListeners(Elcreator\aFinaSubscriptions\Withdrawal\Consents::RECORDED_EVENT))->toBeTrue()
+        ->and($registry->toolsFor('content'))->toHaveCount(3)
+        ->and($this->app['view']->exists('aFinaSubscriptions::manager.page'))->toBeTrue();
+});

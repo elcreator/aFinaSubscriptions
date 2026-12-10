@@ -56,6 +56,8 @@ return [
     'ui_tab_subscribers' => 'Subscribers',
     'ui_tab_member' => 'Member',
     'ui_notice_refunded' => 'The last period was refunded and access ended.',
+    'ui_notice_cancel_failed' => 'The money went back and access ended, but the payment provider did not take the cancel: the member may still be billed. Repeat the action to ask the provider again.',
+    'ui_provider_cancel' => 'Provider cancel',
     'ui_notice_withdrawn' => 'The withdrawal was carried out: the rest of the first period was refunded and access ended.',
     'ui_failure_forbidden' => 'You may not refund. A refund needs subscriptions_refund and afina_refund.',
     'ui_failure_not_found' => 'No such subscription.',

@@ -134,8 +134,8 @@ final class Reads
                 'order' => $period->order_id === null ? null : ['source' => $period->order_source, 'type' => $period->order_type, 'id' => $period->order_id],
                 'refunds' => array_map(static fn ($r) => ['status' => $r->status, 'amount_minor' => $r->amountMinor, 'currency' => $r->currency,
                     'origin' => $r->origin, 'at' => $r->createdAt?->format('Y-m-d\TH:i:s.v\Z'), 'error' => $r->errorCode], $kernel),
-                'package_refund' => $mine === null ? null : ['kind' => $mine->kind, 'status' => $mine->status, 'amount_minor' => (int) $mine->amount_minor,
-                    'reason' => $mine->reason, 'actor' => $mine->actor_id, 'withdrawn_at' => $mine->withdrawn_at],
+                'package_refund' => $mine === null ? null : ['kind' => $mine->kind, 'status' => $this->packageRefunds->current($mine), 'amount_minor' => (int) $mine->amount_minor,
+                    'reason' => $mine->reason, 'actor' => $mine->actor_id, 'withdrawn_at' => $mine->withdrawn_at, 'provider_cancel' => $mine->provider_cancel],
             ];
         }
 
@@ -189,8 +189,25 @@ final class Reads
             'expiring' => array_map(fn ($row) => $this->summary($row), $expiring->all()),
             'unannounced_consents' => $this->consents->unannounced(),
             'failing_mails' => $this->mails->failing(),
-            'open_refunds' => DB::table(Refunds::TABLE)->whereIn('status', [Refunds::INTENT, 'requested', 'pending', 'unknown'])->count(),
+            'open_refunds' => $this->openRefunds(),
         ];
+    }
+
+    /**
+     * Package refunds not settled yet, as the kernel sees them now, and those whose provider cancel did not go through:
+     * the member has no access but may still be billed.
+     *
+     * @return array{count: int, cancel_failed: int}
+     */
+    private function openRefunds(): array
+    {
+        $open = 0;
+
+        foreach (DB::table(Refunds::TABLE)->whereIn('status', [Refunds::INTENT, 'requested', 'pending', 'unknown'])->orderBy('id')->limit(self::PAGE_SIZE)->get() as $refund) {
+            $open += in_array($this->packageRefunds->current($refund), ['confirmed', 'failed'], true) ? 0 : 1;
+        }
+
+        return ['count' => $open, 'cancel_failed' => DB::table(Refunds::TABLE)->whereIn('provider_cancel', ['rejected', 'error', 'unknown'])->count()];
     }
 
     /** @return array<string, mixed> */

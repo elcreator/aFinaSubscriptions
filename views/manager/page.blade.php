@@ -44,7 +44,7 @@
     </nav>
 
     @if($notice)
-        <div class="as-alert as-ok" role="status">{{ $ui->t('ui_notice_' . $notice) }}</div>
+        <div class="as-alert {{ $notice === 'cancel_failed' ? 'as-error' : 'as-ok' }}" role="status">{{ $ui->t('ui_notice_' . $notice) }}</div>
     @endif
     @if($failure)
         <div class="as-alert as-error" role="alert">{{ $ui->failure($failure) }}</div>
@@ -145,7 +145,8 @@
                         @foreach($period['refunds'] as $refund)
                             {{ $ui->money($refund['amount_minor'], $refund['currency']) }} {{ $refund['status'] }} ({{ $refund['origin'] }})<br>
                         @endforeach
-                        @if($period['package_refund'])<span class="as-muted">{{ $period['package_refund']['reason'] }} · {{ $period['package_refund']['actor'] }}</span>@endif
+                        @if($period['package_refund'])<span class="as-muted">{{ $period['package_refund']['reason'] }} · {{ $period['package_refund']['actor'] }}
+                            · {{ $ui->t('ui_provider_cancel') }}: {{ $period['package_refund']['provider_cancel'] ?? '—' }}</span>@endif
                     </td>
                 </tr>
             @empty

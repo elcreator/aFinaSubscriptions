@@ -58,6 +58,9 @@ final class Refunds
     /** Nothing left to return: earlier refunds of the payment took it. */
     public const COVERED = 'covered';
 
+    /** Provider cancel answers that need no further call. */
+    public const CANCEL_DONE = ['confirmed', 'pending', 'not_needed'];
+
     /** How far a declared withdrawal time may lie ahead of the clock. */
     public const SKEW_MINUTES = 5;
 
@@ -148,7 +151,7 @@ final class Refunds
 
         // The kernel holds the money (or nothing was left to return): access ends now, then billing.
         $row = $this->applier->revoke((int) $row->id, $this->clock->now(), $refund->kind === self::WITHDRAWAL ? 'withdrawn' : 'refunded', $actor);
-        $cancel = $this->cancel($row, $actor);
+        $cancel = $this->cancel($row, $refund, $actor);
 
         return new RefundReceipt((string) $refund->kind, (string) $row->uuid, (string) $period->uuid, (string) $refund->status, (int) $refund->amount_minor,
             (string) $refund->currency, $refund->refund_id === null ? null : (string) $refund->refund_id, $row->revoked_at !== null, $cancel);
@@ -228,27 +231,63 @@ final class Refunds
         return (int) $period->amount_minor - $held;
     }
 
-    /** Asks the provider to stop billing now, once per provider state; access has already ended here. */
-    private function cancel(object $row, string $actor): string
+    /**
+     * Asks the provider to stop billing now; access has already ended here. A confirmed or pending cancel is not asked
+     * again; an unknown one is asked again with the same key (the kernel never sends it twice), a rejected or failed
+     * one with a new key.
+     */
+    private function cancel(object $row, object $refund, string $actor): string
     {
-        if ($row->subscription_ref === null || $row->provider_status === null || $row->provider_status === SubscriptionContract::CANCELED) {
-            return 'not_needed';
+        if (in_array($refund->provider_cancel, self::CANCEL_DONE, true)) {
+            return (string) $refund->provider_cancel;
         }
+
+        if ($row->subscription_ref === null || $row->provider_status === null || $row->provider_status === SubscriptionContract::CANCELED) {
+            return $this->cancelled($refund, 'not_needed', (int) $refund->cancel_attempt);
+        }
+
+        $attempt = max(1, (int) $refund->cancel_attempt + (in_array($refund->provider_cancel, ['rejected', 'error'], true) ? 1 : 0));
 
         try {
             $connection = ($this->connections)()->get((string) $row->connection_id);
             $context = new ExecutionContext((string) $row->environment, $connection->id(), $connection->accountKey(), IntegrationEvent::newId(), substr($actor, 0, 64));
-            $answer = ($this->recurring)()->cancel($context, (string) $row->subscription_ref, false, 'afsub:refund_cancel:' . $row->uuid . ':' . $row->kernel_revision);
+            $answer = ($this->recurring)()->cancel($context, (string) $row->subscription_ref, false, 'afsub:refund_cancel:' . $refund->uuid . ':' . $attempt);
         } catch (\Throwable) {
-            return 'error';
+            return $this->cancelled($refund, 'error', $attempt);
         }
 
-        return match ($answer->status) {
+        return $this->cancelled($refund, match ($answer->status) {
             OutcomeStatus::CONFIRMED => 'confirmed',
             OutcomeStatus::PENDING => 'pending',
             OutcomeStatus::REJECTED => 'rejected',
             default => 'unknown',
-        };
+        }, $attempt);
+    }
+
+    private function cancelled(object $refund, string $answer, int $attempt): string
+    {
+        DB::table(self::TABLE)->where('id', $refund->id)->update(['provider_cancel' => $answer, 'cancel_attempt' => $attempt, 'updated_at' => Carbon::now()]);
+
+        return $answer;
+    }
+
+    /**
+     * The status of a package refund as the kernel sees it now: a refund still open here may have settled since the
+     * click that asked for it.
+     */
+    public function current(object $refund): string
+    {
+        if ($refund->refund_id === null || !in_array($refund->status, [RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN], true)) {
+            return (string) $refund->status;
+        }
+
+        foreach (($this->queries)()->forPayment((string) $refund->payment_id) as $record) {
+            if ($record->uuid === $refund->refund_id) {
+                return $record->status;
+            }
+        }
+
+        return (string) $refund->status;
     }
 
     private static function reason(string $reason): string

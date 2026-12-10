@@ -80,10 +80,15 @@ final class Mails
 
         $now = $this->clock->now();
         $count = 0;
+        // Every subscription in dunning is looked at on each tick (there are few); at most $limit mails are queued.
         $rows = DB::table(SubscriptionStore::TABLE)->whereIn('status', Status::DUNNING)->whereNotNull('grace_until')->where('grace_until', '>', $now)
-            ->orderBy('id')->limit($limit)->get();
+            ->lazyById(200);
 
         foreach ($rows as $row) {
+            if ($count >= $limit) {
+                break;
+            }
+
             $start = Time::earliest($row->past_due_since, $row->failing_since);
 
             if ($start === null) {
@@ -258,11 +263,16 @@ final class Mails
             'error' => null, 'updated_at' => Carbon::now()]);
     }
 
-    /** Whether a dunning mail of this series for $day or a later day already exists. */
+    /**
+     * Whether a dunning mail of this series for $day or a later day already exists. A mail of a start at or after $start
+     * belongs to this series: the start moves earlier when a failed attempt is reported after the past-due state.
+     */
     private function sentOrQueuedAfter(int $subscriptionId, string $start, int $day): bool
     {
-        foreach (DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->where('kind', self::DUNNING)->where('ref', 'like', $start . '#%')->pluck('ref') as $ref) {
-            if ((int) substr((string) $ref, strlen($start) + 1) >= $day) {
+        foreach (DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->where('kind', self::DUNNING)->pluck('ref') as $ref) {
+            [$from, $sent] = array_pad(explode('#', (string) $ref, 2), 2, '');
+
+            if (strcmp($from, $start) >= 0 && (int) $sent >= $day) {
                 return true;
             }
         }

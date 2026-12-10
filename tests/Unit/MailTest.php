@@ -111,6 +111,23 @@ it('sends only the latest due dunning day after missed ticks, and none after the
         ->and($this->mailer->sent)->toBe([]);
 });
 
+it('sends day 0 once when the failed attempt is reported after the past-due state, with an earlier time', function () {
+    $uuid = afsubActive();
+    afsubAt('2027-01-06 10:00:00');
+    afsubWebhook('evt_sub_2', 'subscription.updated', afsubState($uuid, ['status' => 'past_due', 'period_start' => AFSUB_PERIOD_END,
+        'period_end' => '2027-02-06T09:59:00.000Z', 'occurred_at' => '2027-01-06T09:59:10.000Z']));
+    afsubDeliver();
+    afsubTick();
+    afsubWebhook('evt_fail_1', 'invoice.payment_failed', ['payment_id' => 'pi_in_2', 'invoice_id' => 'in_2', 'subscription_id' => 'sub_1', 'attempt' => 1,
+        'next_attempt_at' => '2027-01-09T09:59:00.000Z', 'failure_code' => 'card_declined', 'occurred_at' => '2027-01-06T09:58:00.000Z']);
+    afsubDeliver();
+    afsubTick();
+
+    expect(afsubRow($uuid)->past_due_since)->toBe('2027-01-06T09:58:00.000Z')
+        ->and(afsubMails('dunning'))->toBe([['2027-01-06T09:59:10.000Z#0', 'sent']])
+        ->and($this->mailer->sent)->toHaveCount(1);
+});
+
 it('starts a new dunning series after a recovery', function () {
     $uuid = afsubPastDue();
     afsubTick();

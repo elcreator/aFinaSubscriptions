@@ -23,7 +23,7 @@ use Symfony\Component\HttpFoundation\Response;
 final class ModuleController
 {
     public const TABS = ['plans', 'subscribers'];
-    public const NOTICES = ['refunded', 'withdrawn'];
+    public const NOTICES = ['refunded', 'withdrawn', 'cancel_failed'];
 
     public function index(Request $request): Response
     {
@@ -43,19 +43,22 @@ final class ModuleController
             self::withdrawnAt(self::field($request, 'withdrawn_at')), self::field($request, 'reason')));
     }
 
-    /** @param callable(Refunds, string): mixed $call */
+    /** @param callable(Refunds, string): \Elcreator\aFinaSubscriptions\Refunds\RefundReceipt $call */
     private function change(Request $request, string $notice, callable $call): Response
     {
         $id = self::field($request, 'subscription');
         $app = Container::getInstance();
 
         try {
-            $call($app->make(Refunds::class), $id);
+            $receipt = $call($app->make(Refunds::class), $id);
         } catch (Forbidden) {
             return $this->page($request, ['member' => $id], 'forbidden', 403);
         } catch (SubscriptionRefused $e) {
             return $this->page($request, ['member' => $id], $e->refusal . ($e->providerCode === null ? '' : ':' . $e->providerCode), 422);
         }
+
+        // Access ended, but the provider did not take the cancel: the member may still be billed; a repeat asks again.
+        $notice = in_array($receipt->providerCancel, Refunds::CANCEL_DONE, true) ? $notice : 'cancel_failed';
 
         return new RedirectResponse(self::moduleUrl($request) . '?' . http_build_query(['member' => $id, 'notice' => $notice]), 303, ['Cache-Control' => 'no-store']);
     }

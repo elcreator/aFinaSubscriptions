@@ -41,6 +41,9 @@ return new class extends Migration
                 $table->string('status', 16);
                 $table->string('refund_id', 36)->nullable();
                 $table->string('error_code', 64)->nullable();
+                // The provider cancel that follows: its last answer and attempt (a rejected or failed one is asked again with a new key).
+                $table->string('provider_cancel', 16)->nullable();
+                $table->unsignedSmallInteger('cancel_attempt')->default(0);
                 $table->timestamps();
                 $table->index('subscription_id');
             });

@@ -209,6 +209,27 @@ it('grants nothing for a payment that arrives after access was ended', function 
         ->and(afsubEvents(MembershipContract::TYPE))->toHaveCount($levels);
 });
 
+it('asks the provider again after a rejected cancel, with a new key, and not after a confirmed one', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    $remote = afsubMock()->subscriptions;
+    afsubMock()->subscriptions = [];
+
+    $rejected = afsubRefunds()->endNow($uuid, 'Ended');
+    afsubMock()->subscriptions = $remote;
+    $retried = afsubRefunds()->endNow($uuid, 'Again');
+    $done = afsubRefunds()->endNow($uuid, 'Once more');
+    $keys = collect(afsubMock()->subscriptionCalls)->where('method', 'cancel')->pluck('request.idempotency_key')->all();
+
+    expect($rejected->providerCancel)->toBe('rejected')
+        ->and($retried->providerCancel)->toBe('confirmed')
+        ->and($done->providerCancel)->toBe('confirmed')
+        ->and($keys)->toHaveCount(2)
+        ->and($keys[0])->not->toBe($keys[1])
+        ->and(afsubMock()->subscriptions['sub_1']->status)->toBe('canceled')
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+});
+
 it('refunds the pro-rata rest of the first period on a withdrawal in the window and ends access', function () {
     $uuid = afsubActive();
     afsubManager();
