@@ -540,3 +540,37 @@ it('keeps access ended and says so when the retried refund fails again; a retry 
         ->and(afsubRow($uuid)->revoked_at)->not->toBeNull()
         ->and(Container::getInstance()->make(Reads::class)->health()['open_refunds']['failed'])->toBe(1);
 });
+
+it('still asks the provider to cancel on a retry whose refund fails again', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubAt('2027-01-10 12:00:00');
+    $remote = afsubMock()->subscriptions;
+    afsubMock()->subscriptions = [];
+    afsubMock()->nextRefund = OutcomeStatus::PENDING;
+    afsubRefunds()->endNow($uuid, 'Ended');
+    afsubAt('2027-01-10 12:31:00');
+    afsubRefundFailedLater('in_2');
+    afsubMock()->subscriptions = $remote;
+    afsubMock()->nextRefund = OutcomeStatus::REJECTED;
+
+    expect(afsubRefusal(fn () => afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid)))->toBe('refund_failed_after_end')
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed')
+        ->and(afsubCancelKeys())->toHaveCount(2);
+});
+
+it('fails an open cancel on a repeat when the provider still bills, whatever time its read carries', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubAt('2027-01-10 12:00:00');
+    afsubMock()->nextSubscriptionOutcome = OutcomeStatus::PENDING;
+    afsubRefunds()->endNow($uuid, 'Ended');
+    afsubRemoteState($uuid, 'active', '2027-01-06T09:59:10.000Z');
+    afsubMock()->nextSubscriptionOutcome = OutcomeStatus::CONFIRMED;
+
+    $retried = afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid);
+
+    expect($retried->providerCancel)->toBe('confirmed')
+        ->and(afsubCancelKeys())->toHaveCount(2)
+        ->and(DB::table('afsub_refunds')->value('cancel_attempt'))->toBe(2);
+});

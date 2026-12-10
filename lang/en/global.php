@@ -60,7 +60,7 @@ return [
     'ui_tab_subscribers' => 'Subscribers',
     'ui_tab_member' => 'Member',
     'ui_notice_refunded' => 'The last period was refunded and access ended.',
-    'ui_notice_cancel_failed' => 'The money went back and access ended, but the payment provider did not take the cancel: the member may still be billed. Repeat the action to ask the provider again.',
+    'ui_notice_cancel_failed' => 'The money went back and access ended, but the payment provider did not take the cancel: the member may still be billed. Use Retry on the member page to ask the provider again.',
     'ui_provider_cancel' => 'Provider cancel',
     'ui_notice_cancel_pending' => 'The money went back and access ended. The payment provider has not confirmed the cancel yet: the member page shows it until it does.',
     'ui_notice_retried' => 'The refund and the provider cancel were asked again.',

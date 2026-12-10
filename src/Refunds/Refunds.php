@@ -179,6 +179,11 @@ final class Refunds
         }
 
         if ($refund->status === RefundStatus::FAILED) {
+            // Access ended already: billing must still stop, whatever the money does.
+            if ($refund->ended_access_at !== null) {
+                $this->cancel($row, $refund, $actor);
+            }
+
             throw new SubscriptionRefused($refund->ended_access_at === null ? 'refund_failed' : 'refund_failed_after_end',
                 $refund->error_code === null ? null : (string) $refund->error_code);
         }
@@ -317,7 +322,8 @@ final class Refunds
 
             try {
                 $state = ($this->recurring)()->subscription($context, (string) $row->subscription_ref);
-                self::reconcileCancels((int) $row->id, $state->status, $state->observedAt, (int) $refund->id);
+                // Read now, so after the request whatever time the provider puts on it.
+                self::reconcileCancels((int) $row->id, $state->status, $state->observedAt, (int) $refund->id, true);
             } catch (\Throwable) {
                 // Not readable now: the open cancel stays open until a state arrives or the next attempt.
             }
@@ -377,7 +383,7 @@ final class Refunds
      * settles any unfinished one, active or past_due observed after the cancel was asked fails it (the member is still
      * billed; the operator asks again with a new key).
      */
-    public static function reconcileCancels(int $subscriptionId, string $status, string $observedAt, ?int $refundId = null): int
+    public static function reconcileCancels(int $subscriptionId, string $status, string $observedAt, ?int $refundId = null, bool $readNow = false): int
     {
         $query = DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->when($refundId !== null, static fn ($q) => $q->where('id', $refundId));
 
@@ -385,7 +391,7 @@ final class Refunds
             SubscriptionContract::CANCELED => $query->whereIn('provider_cancel', [...self::CANCEL_OPEN, ...self::CANCEL_FAILED])
                 ->update(['provider_cancel' => 'confirmed', 'updated_at' => Carbon::now()]),
             SubscriptionContract::ACTIVE, SubscriptionContract::PAST_DUE => $query->whereIn('provider_cancel', [...self::CANCEL_OPEN, 'unknown', 'confirmed'])
-                ->whereNotNull('cancel_requested_at')->where('cancel_requested_at', '<', $observedAt)
+                ->when(!$readNow, static fn ($q) => $q->whereNotNull('cancel_requested_at')->where('cancel_requested_at', '<', $observedAt))
                 ->update(['provider_cancel' => 'failed', 'updated_at' => Carbon::now()]),
             default => 0,
         };
