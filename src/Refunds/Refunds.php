@@ -82,6 +82,9 @@ final class Refunds
     /** How far a declared withdrawal time may lie ahead of the clock. */
     public const SKEW_MINUTES = 5;
 
+    /** Refunds whose kernel record could not be read in the last settleFailures() scan. */
+    private int $lookupFailures = 0;
+
     /**
      * @param \Closure(): PaymentRefunder $refunder
      * @param \Closure(): RefundQueries $queries
@@ -473,17 +476,26 @@ final class Refunds
      * From the tick: records refunds the kernel reports settled after they ended access, so each failure is seen once
      * (health, operator mail) whether or not a manager opens the member page, and confirmed ones are not asked again.
      *
+     * A refund whose record cannot be read is skipped and counted (lookupFailures()), never blocking the others.
+     *
      * @return int refunds found failed
      */
     public function settleFailures(): int
     {
         $count = 0;
+        $this->lookupFailures = 0;
         // All of them, as health reads them: few, and a page limit could starve those after it.
         $open = DB::table(self::TABLE)->whereIn('status', [RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN])
             ->whereNotNull('ended_access_at')->whereNotNull('refund_id')->lazyById(200);
 
         foreach ($open as $refund) {
-            $record = $this->record($refund);
+            try {
+                $record = $this->record($refund);
+            } catch (\Throwable) {
+                $this->lookupFailures++;
+
+                continue;
+            }
 
             // Confirmed ones are recorded too, so settled rows leave this scan; only failures are counted.
             if (in_array($record?->status, self::SETTLED, true)) {
@@ -496,6 +508,12 @@ final class Refunds
         }
 
         return $count;
+    }
+
+    /** Refunds the last settleFailures() scan skipped because their kernel record could not be read. */
+    public function lookupFailures(): int
+    {
+        return $this->lookupFailures;
     }
 
     private function claim(object $refund, string $answer, int $attempt): bool

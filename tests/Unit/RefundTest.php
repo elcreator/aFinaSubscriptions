@@ -841,3 +841,28 @@ it('asks a cancel recorded not needed for an open sibling once that sibling fail
         ->and(DB::table('afsub_refunds')->where('kind', 'end_now')->value('cancel_attempt'))->toBe(1)
         ->and(afsubMock()->refunds)->toHaveCount(1);
 });
+
+it('records the other refunds of the scan when one record cannot be read, and counts that one (review r02b-c)', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubSiblingRefund($uuid, 'confirmed');
+    DB::table('afsub_refunds')->update(['status' => 'pending', 'refund_id' => 'rf_unreadable']);
+    afsubAt('2027-01-10 12:00:00');
+    afsubMock()->nextRefund = OutcomeStatus::PENDING;
+    afsubRefunds()->endNow($uuid, 'Ended');
+    afsubAt('2027-01-10 12:31:00');
+    afsubRefundFailedLater('in_2');
+    // The first record read, the sibling's (lower id), throws; later reads work.
+    $reads = 0;
+    Container::getInstance()->bind(Elcreator\aFina\Finance\Refunds\RefundQueries::class,
+        static function () use (&$reads) {
+            return $reads++ === 0 ? throw new RuntimeException('unreadable') : new Elcreator\aFina\Finance\Refunds\RefundQueries();
+        });
+
+    $tick = afsubTickNow();
+
+    expect($tick['refunds_failed'])->toBe(1)
+        ->and($tick['refund_lookups_failed'])->toBe(1)
+        ->and(DB::table('afsub_refunds')->where('kind', 'end_now')->value('status'))->toBe('failed')
+        ->and(DB::table('afsub_refunds')->where('kind', 'withdrawal')->value('status'))->toBe('pending');
+});
