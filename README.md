@@ -188,7 +188,7 @@ Outcomes that come later are followed up:
 - A provider cancel the tick cannot resume because its row throws is skipped and counted (`cancel_resumes_failed`, with a log warning); the other cancels are still resumed, and the next tick asks it again.
 
 Known limits (fail-closed on purpose):
-- A refund row whose cancel was left to a sibling row (`not_needed`) is asked again only by its Retry once that sibling's cancel failed; the tick does not ask it on its own, as it does not ask the failed sibling either. The failed sibling is what health and the operator mail report.
+- A refund row whose cancel was left to a sibling row (`not_needed`) is asked again only by its Retry once that sibling's cancel failed (the member page offers it). The tick does not ask it on its own: that would be a new key (this row never sent one), and so a cancel the provider just refused, asked again without a manager, as the tick does not ask the failed sibling either. The failed sibling is what health and the operator mail report.
 
 ## Mails
 
