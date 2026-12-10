@@ -479,16 +479,6 @@ it('keeps a provider cancel settled by a state applied during the call when the 
         ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed');
 });
 
-/** The kernel learns that the period's refund, pending at the provider, failed. */
-function afsubRefundFailedLater(string $invoice, int $index = 0): void
-{
-    $period = afsubPeriod($invoice);
-    $request = afsubMock()->refunds[$index];
-    afsubWebhook('evt_rf_' . $index, 'refund.failed', ['payment_id' => 'pi_' . $invoice, 'payment_ref' => $period->payment_id, 'capture_id' => 'ch_' . $invoice,
-        'amount_minor' => $request['money']['amount_minor'], 'currency' => 'EUR', 'method' => 'card', 'occurred_at' => '2027-01-10T12:30:00.000Z',
-        'refund_id' => 're_mock_' . substr(hash('sha256', $request['idempotency_key']), 0, 16), 'failure_code' => 'expired_card']);
-}
-
 it('shows a refund that failed after access ended and retries it once with a new key, never refunding twice', function () {
     $uuid = afsubRenewed();
     afsubManager();
@@ -573,4 +563,306 @@ it('fails an open cancel on a repeat when the provider still bills, whatever tim
     expect($retried->providerCancel)->toBe('confirmed')
         ->and(afsubCancelKeys())->toHaveCount(2)
         ->and(DB::table('afsub_refunds')->value('cancel_attempt'))->toBe(2);
+});
+
+function afsubTickNow(): array
+{
+    return Container::getInstance()->make(Elcreator\aFinaSubscriptions\Ticker::class)->run();
+}
+
+it('shows a provider cancel never asked after a refund ended access, the tick asks it once, and nothing goes out twice', function (string $stopBefore) {
+    $uuid = afsubInterruptedRefund($stopBefore);
+    $reads = Container::getInstance()->make(Reads::class);
+    $health = $reads->health()['open_refunds'];
+    $page = $reads->member($uuid)['paid_periods'][1]['package_refund'];
+    $cancelsBefore = afsubCancelKeys();
+
+    afsubAt('2027-01-10 12:01:00');
+    $tick = afsubTickNow();
+    $again = afsubTickNow();
+    $retried = afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid);
+    $refund = DB::table('afsub_refunds')->first();
+
+    expect(afsubRow($uuid)->revoked_at)->toBe('2027-01-10T12:00:00.000Z')
+        ->and($health)->toMatchArray(['cancel_unrequested' => 1, 'cancel_pending' => 0, 'cancel_failed' => 0])
+        ->and($page)->toMatchArray(['provider_cancel' => null, 'cancel' => 'unrequested'])
+        ->and($cancelsBefore)->toBe([])
+        ->and($tick['cancels_resumed'])->toBe(1)
+        ->and($again['cancels_resumed'])->toBe(0)
+        ->and(afsubCancelKeys())->toHaveCount(1)
+        ->and($refund)->toMatchObject(['provider_cancel' => 'confirmed', 'cancel_attempt' => 1, 'ended_access_at' => '2027-01-10T12:00:00.000Z'])
+        ->and($retried->providerCancel)->toBe('confirmed')
+        ->and(afsubMock()->refunds)->toHaveCount(1)
+        ->and(afsubMock()->subscriptions['sub_1']->status)->toBe('canceled')
+        ->and($reads->health()['open_refunds']['cancel_unrequested'])->toBe(0);
+})->with(['before the cancel was claimed' => 'provider_cancel', 'before the refund recorded the end of access' => 'ended_access_at']);
+
+it('resumes an interrupted cancel once: a rejected answer waits for a Retry and is not asked again by the next tick', function () {
+    $uuid = afsubInterruptedRefund();
+    $remote = afsubMock()->subscriptions;
+    afsubMock()->subscriptions = [];
+
+    afsubTickNow();
+    afsubTickNow();
+    $rejected = afsubCancelKeys();
+    $health = afsubCancelHealth();
+    afsubMock()->subscriptions = $remote;
+    $retried = afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid);
+
+    expect($rejected)->toHaveCount(1)
+        ->and($health)->toBe([0, 1])
+        ->and($retried->providerCancel)->toBe('confirmed')
+        ->and(afsubCancelKeys())->toHaveCount(2)
+        ->and(afsubCancelKeys()[1])->not->toBe(afsubCancelKeys()[0])
+        ->and(DB::table('afsub_refunds')->value('cancel_attempt'))->toBe(2)
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+});
+
+it('records an interrupted cancel of a subscription the provider canceled already as not needed, without a call', function () {
+    $uuid = afsubInterruptedRefund();
+    DB::table('afsub_subscriptions')->where('uuid', $uuid)->update(['provider_status' => 'canceled']);
+
+    $tick = afsubTickNow();
+
+    expect($tick['cancels_resumed'])->toBe(1)
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('not_needed')
+        ->and(afsubCancelKeys())->toBe([]);
+});
+
+it('records a refund the kernel failed after it ended access from the tick, without asking for money', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubAt('2027-01-10 12:00:00');
+    afsubMock()->nextRefund = OutcomeStatus::PENDING;
+    afsubRefunds()->endNow($uuid, 'Ended');
+    afsubAt('2027-01-10 12:31:00');
+    afsubRefundFailedLater('in_2');
+
+    $tick = afsubTickNow();
+
+    expect($tick['refunds_failed'])->toBe(1)
+        ->and(afsubTickNow()['refunds_failed'])->toBe(0)
+        ->and(DB::table('afsub_refunds')->value('status'))->toBe('failed')
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+});
+
+it('records a refund the kernel confirmed later from the tick, so it leaves the scan, and counts no failure', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubAt('2027-01-10 12:00:00');
+    afsubMock()->nextRefund = OutcomeStatus::PENDING;
+    afsubRefunds()->endNow($uuid, 'Ended');
+    $request = afsubMock()->refunds[0];
+    $period = afsubPeriod('in_2');
+    afsubAt('2027-01-10 12:31:00');
+    afsubWebhook('evt_rf_ok', 'refund.succeeded', ['payment_id' => 'pi_in_2', 'payment_ref' => $period->payment_id, 'capture_id' => 'ch_in_2',
+        'amount_minor' => $request['money']['amount_minor'], 'currency' => 'EUR', 'method' => 'card', 'occurred_at' => '2027-01-10T12:30:00.000Z',
+        'refund_id' => 're_mock_' . substr(hash('sha256', $request['idempotency_key']), 0, 16)]);
+
+    $tick = afsubTickNow();
+
+    expect($tick['refunds_failed'])->toBe(0)
+        ->and(DB::table('afsub_refunds')->value('status'))->toBe('confirmed')
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+});
+
+/** A refund whose provider cancel was claimed at 12:00 but never sent: the process stopped in between. */
+function afsubClaimedCancel(): string
+{
+    $uuid = afsubInterruptedRefund();
+    DB::table('afsub_refunds')->update(['provider_cancel' => 'requested', 'cancel_attempt' => 1, 'cancel_requested_at' => '2027-01-10T12:00:00.000Z']);
+
+    return $uuid;
+}
+
+it('leaves a freshly claimed cancel to its call, then recovers it once it is stale with one provider call', function () {
+    $uuid = afsubClaimedCancel();
+
+    afsubAt('2027-01-10 12:05:00');
+    $fresh = afsubTickNow();
+    $keysFresh = afsubCancelKeys();
+    afsubAt('2027-01-10 12:20:00');
+    $stale = afsubTickNow();
+    $again = afsubTickNow();
+
+    expect($fresh['cancels_resumed'])->toBe(0)
+        ->and($keysFresh)->toBe([])
+        ->and($stale['cancels_resumed'])->toBe(1)
+        ->and($again['cancels_resumed'])->toBe(0)
+        ->and(afsubCancelKeys())->toHaveCount(1)
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed')
+        ->and(afsubMock()->subscriptions['sub_1']->status)->toBe('canceled')
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+});
+
+it('confirms a stale claimed cancel without a call when the provider canceled already', function () {
+    $uuid = afsubClaimedCancel();
+    afsubRemoteState($uuid, 'canceled', '2027-01-10T12:10:00.000Z');
+    afsubAt('2027-01-10 12:20:00');
+
+    $tick = afsubTickNow();
+
+    expect($tick['cancels_resumed'])->toBe(1)
+        ->and(afsubCancelKeys())->toBe([])
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed');
+});
+
+it('asks a stale claimed cancel again with the same key when the provider cannot be read', function () {
+    $uuid = afsubClaimedCancel();
+    afsubMock()->subscriptions = [];
+    afsubAt('2027-01-10 12:20:00');
+
+    afsubTickNow();
+    $after = afsubTickNow();
+
+    expect(afsubCancelKeys())->toHaveCount(1)
+        ->and($after['cancels_resumed'])->toBe(0)
+        // Attempt 1 again: its key is afsub:refund_cancel:<uuid>:1, the one claimed before the stop.
+        ->and(DB::table('afsub_refunds')->value('cancel_attempt'))->toBe(1)
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->not->toBe('requested');
+});
+
+/** An earlier refund row of the subscription, on the first period, whose provider cancel stands at $cancel. */
+function afsubSiblingRefund(string $uuid, string $cancel): void
+{
+    $period = afsubPeriod('in_1');
+    DB::table('afsub_refunds')->insert(['uuid' => 'cccccccc-0000-4000-8000-000000000002', 'subscription_id' => afsubRow($uuid)->id, 'period_id' => $period->id,
+        'kind' => 'withdrawal', 'payment_id' => $period->payment_id, 'amount_minor' => 100, 'currency' => 'EUR', 'idempotency_key' => 'k_sibling', 'reason' => 'r',
+        'actor_id' => 'manager:1', 'status' => 'confirmed', 'provider_cancel' => $cancel, 'cancel_attempt' => 1, 'cancel_requested_at' => '2027-01-09T12:00:00.000Z',
+        'ended_access_at' => '2027-01-09T12:00:00.000Z']);
+}
+
+it('sends no second provider cancel for a refund whose sibling row has one confirmed or open', function (string $sibling, int $calls, string $mine) {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubSiblingRefund($uuid, $sibling);
+    afsubAt('2027-01-10 12:00:00');
+
+    $receipt = afsubRefunds()->endNow($uuid, 'Ended');
+
+    expect(afsubCancelKeys())->toHaveCount($calls)
+        ->and($receipt->providerCancel)->toBe($mine)
+        ->and(DB::table('afsub_refunds')->where('kind', 'withdrawal')->value('provider_cancel'))->toBe($sibling);
+})->with([
+    'confirmed' => ['confirmed', 0, 'not_needed'],
+    'pending' => ['pending', 0, 'not_needed'],
+    'requested' => ['requested', 0, 'not_needed'],
+    'unknown' => ['unknown', 0, 'not_needed'],
+    'failed asks' => ['failed', 1, 'confirmed'],
+]);
+
+it('does not resume an interrupted cancel from the tick when a sibling refund row has a confirmed one', function () {
+    $uuid = afsubInterruptedRefund();
+    afsubSiblingRefund($uuid, 'confirmed');
+    afsubAt('2027-01-10 12:01:00');
+
+    afsubTickNow();
+
+    expect(afsubCancelKeys())->toBe([])
+        ->and(DB::table('afsub_refunds')->where('kind', 'end_now')->value('provider_cancel'))->toBe('not_needed')
+        ->and(Refunds::unrequestedCancels()->count())->toBe(0);
+});
+
+it('records a stale claimed cancel as unknown, for the operator, when its connection cannot be loaded', function () {
+    $uuid = afsubClaimedCancel();
+    DB::table('afsub_subscriptions')->where('uuid', $uuid)->update(['connection_id' => 'gone']);
+    afsubAt('2027-01-10 12:20:00');
+
+    afsubTickNow();
+
+    expect(afsubCancelKeys())->toBe([])
+        // Not error: the claimed send may have gone out, so a Retry keeps attempt 1 and its key.
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('unknown')
+        ->and(DB::table('afsub_refunds')->value('cancel_attempt'))->toBe(1)
+        ->and(afsubCancelHealth())->toBe([0, 1]);
+});
+
+it('sends a stale claimed cancel again with its own key when the provider still bills (review r02b-b)', function () {
+    $uuid = afsubClaimedCancel();
+    afsubRemoteState($uuid, 'active', '2027-01-10T12:19:00.000Z');
+    afsubAt('2027-01-10 12:20:00');
+
+    afsubTickNow();
+
+    // One call, on attempt 1: the key afsub:refund_cancel:<uuid>:1 claimed before the stop, not a new one.
+    expect(afsubCancelKeys())->toHaveCount(1)
+        ->and(DB::table('afsub_refunds')->value('cancel_attempt'))->toBe(1)
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed');
+});
+
+it('keeps a claimed cancel open when a billing state arrives during its call, and a repeat sends nothing', function () {
+    $uuid = afsubClaimedCancel();
+    afsubAt('2027-01-10 12:05:00');
+    afsubWebhook('evt_sub_during', 'subscription.updated', afsubState($uuid, ['occurred_at' => '2027-01-10T12:04:00.000Z']));
+    afsubDeliver();
+    $during = DB::table('afsub_refunds')->value('provider_cancel');
+
+    afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid);
+
+    expect($during)->toBe('requested')
+        ->and(afsubCancelKeys())->toBe([])
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('requested');
+});
+
+it('lets only one of two ticks reclaim a stale claimed cancel: the later claim sees the renewed lease (review r02b-c)', function () {
+    $uuid = afsubClaimedCancel();
+    DB::table('afsub_subscriptions')->where('uuid', $uuid)->update(['connection_id' => 'gone']);
+    afsubAt('2027-01-10 12:20:00');
+    $read = DB::table('afsub_refunds')->first();
+    // The other tick, holding the same stale read, reclaimed it first and is calling the provider now.
+    DB::table('afsub_refunds')->update(['cancel_requested_at' => '2027-01-10T12:20:00.000Z']);
+
+    $cancel = new ReflectionMethod(Refunds::class, 'cancel');
+    $state = $cancel->invoke(afsubRefunds(), afsubRow($uuid), $read, 'tick');
+
+    expect($state)->toBe('requested')
+        ->and(DB::table('afsub_refunds')->first())->toMatchObject(['provider_cancel' => 'requested', 'cancel_attempt' => 1,
+            'cancel_requested_at' => '2027-01-10T12:20:00.000Z'])
+        ->and(afsubCancelKeys())->toBe([]);
+});
+
+it('asks a cancel recorded not needed for an open sibling once that sibling fails, still one per subscription (review r02b-c)', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubSiblingRefund($uuid, 'unknown');
+    afsubAt('2027-01-10 12:00:00');
+    $covered = afsubRefunds()->endNow($uuid, 'Ended')->providerCancel;
+    $whileOpen = afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid)->providerCancel;
+    DB::table('afsub_refunds')->where('kind', 'withdrawal')->update(['provider_cancel' => 'failed']);
+
+    $retried = afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid);
+    $again = afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid);
+
+    expect($covered)->toBe('not_needed')
+        ->and($whileOpen)->toBe('not_needed')
+        ->and($retried->providerCancel)->toBe('confirmed')
+        ->and($again->providerCancel)->toBe('confirmed')
+        ->and(afsubCancelKeys())->toHaveCount(1)
+        ->and(DB::table('afsub_refunds')->where('kind', 'end_now')->value('cancel_attempt'))->toBe(1)
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+});
+
+it('records the other refunds of the scan when one record cannot be read, and counts that one (review r02b-c)', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubSiblingRefund($uuid, 'confirmed');
+    DB::table('afsub_refunds')->update(['status' => 'pending', 'refund_id' => 'rf_unreadable']);
+    afsubAt('2027-01-10 12:00:00');
+    afsubMock()->nextRefund = OutcomeStatus::PENDING;
+    afsubRefunds()->endNow($uuid, 'Ended');
+    afsubAt('2027-01-10 12:31:00');
+    afsubRefundFailedLater('in_2');
+    // The first record read, the sibling's (lower id), throws; later reads work.
+    $reads = 0;
+    Container::getInstance()->bind(Elcreator\aFina\Finance\Refunds\RefundQueries::class,
+        static function () use (&$reads) {
+            return $reads++ === 0 ? throw new RuntimeException('unreadable') : new Elcreator\aFina\Finance\Refunds\RefundQueries();
+        });
+
+    $tick = afsubTickNow();
+
+    expect($tick['refunds_failed'])->toBe(1)
+        ->and($tick['refund_lookups_failed'])->toBe(1)
+        ->and(DB::table('afsub_refunds')->where('kind', 'end_now')->value('status'))->toBe('failed')
+        ->and(DB::table('afsub_refunds')->where('kind', 'withdrawal')->value('status'))->toBe('pending');
 });

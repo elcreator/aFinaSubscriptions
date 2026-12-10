@@ -33,6 +33,8 @@ final readonly class Settings
         public bool $mailsEnabled = true,
         public array $dunningDays = [0, 3],
         public string $accountUrl = '',
+        public string $operatorEmail = '',
+        public string $managerUrl = '',
     ) {
     }
 
@@ -57,6 +59,8 @@ final readonly class Settings
         $days = is_array($days) ? array_values(array_unique(array_map('intval', array_filter($days, static fn ($d) => is_numeric($d) && $d >= 0 && $d <= 90)))) : [0, 3];
         sort($days);
         $account = trim((string) ($config['mails']['account_url'] ?? ''));
+        $operator = trim((string) ($config['mails']['operator_email'] ?? ''));
+        $manager = trim((string) ($config['mails']['manager_url'] ?? ''));
 
         return new self(
             enabled: (bool) ($config['enable'] ?? true),
@@ -81,6 +85,8 @@ final readonly class Settings
             mailsEnabled: (bool) ($config['mails']['enabled'] ?? true),
             dunningDays: $days,
             accountUrl: preg_match('#^https?://#i', $account) ? substr($account, 0, 255) : '',
+            operatorEmail: filter_var($operator, FILTER_VALIDATE_EMAIL) ? $operator : '',
+            managerUrl: preg_match('#^https?://#i', $manager) ? rtrim(substr($manager, 0, 255), '/') . '/' : '',
         );
     }
 

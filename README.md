@@ -173,16 +173,20 @@ Never twice:
 - The amount is what is due (the period, or the withdrawal's pro-rata rest) less what was refunded of the payment already. A refund made in the provider's dashboard counts, so only the difference is refunded, or nothing (`covered`) when earlier refunds reach what is due.
 - Both `subscriptions_refund` and `afina_refund` are checked before anything, also when nothing would be sent to aFina (covered, or a repeat of a confirmed refund): those still end access and billing. A refusal by aFina before anything was reserved changes nothing and may be retried. A refund the provider failed keeps access; a retry gets a new key.
 
-Access ends once aFina holds the refund (requested, pending, unknown or confirmed). The subscription is then `ended` for good (`revoked_at`): no later provider state or payment gives access or an allowance again. The provider cancel is a manager's explicit action; the package still never cancels on its own.
+Access ends once aFina holds the refund (requested, pending, unknown or confirmed). The subscription is then `ended` for good (`revoked_at`): no later provider state or payment gives access or an allowance again. The provider cancel is a manager's explicit action; the package never cancels on its own. It only completes a cancel that a manager's refund started (below).
 
 Outcomes that come later are followed up:
 
 - A provider cancel answered `pending` (or not answered) is settled by the next subscription state: `canceled` confirms it; `active` or `past_due` observed after the request fails it. A repeat of the action reads the provider subscription once; there is no polling. Health counts pending (`cancel_pending`) and failed (`cancel_failed`) cancels.
 - A refund aFina reports as failed after it ended access leaves the member with neither access nor money: health counts it (`failed`) and the member page shows it.
-- Both have a Retry button on the member page (both refund permissions). It asks again for that period only: a failed refund with a new key and the amount due less what was refunded of the payment since, a failed cancel with a new key.
+- If the process stops after a refund ended access but before the provider cancel was asked, health counts it (`cancel_unrequested`) and the member page shows it. The next tick asks that cancel once, with a key never sent before; it never asks the refund again. A cancel answered rejected or failed then waits for a Retry; the tick does not ask it again.
+- All three have a Retry button on the member page (both refund permissions), and the MCP tool `subscriptions.retry`. It asks again for that period only: a failed refund with a new key and the amount due less what was refunded of the payment since, a failed or unasked cancel with a new key. A confirmed refund or cancel is not asked again.
+- The operator gets one mail for each failed refund attempt (after access ended) and each failed cancel attempt, with a link to the member page (see Mails).
 - An answer is recorded only for the attempt (key) that asked, so a slow answer never overwrites a newer attempt.
+- A refund whose kernel record cannot be read is skipped by the tick's scan and counted (`refund_lookups_failed`, with a log warning on every tick); the other refunds are still recorded.
 
-Known limit: if the process stops after a refund ended access but before the provider cancel was asked, the cancel stays unrecorded. Health does not count it and the member page offers no Retry for it, so the provider may keep billing. Until this is resumed automatically, check the provider subscription of a member whose access a refund ended, and cancel it in the provider's dashboard if it is still active.
+Known limits (fail-closed on purpose):
+- A refund row whose cancel was left to a sibling row (`not_needed`) is asked again only by its Retry once that sibling's cancel failed; the tick does not ask it on its own, as it does not ask the failed sibling either. The failed sibling is what health and the operator mail report.
 
 ## Mails
 
@@ -193,21 +197,26 @@ The package mails members through the site's mail settings (`evo()->sendmail()`)
 | dunning | a renewal failed: on each day of `mails.dunning_days` (0 and 3) from the first failed attempt, while the subscription is past due or in grace; after missed ticks or a mailer outage only the latest due day | failure series and day |
 | cancel | the provider confirmed a cancel at the period end | cancellation (a cancel after a resume is confirmed again) |
 | consent | the confirmation of the withdrawal consent on a durable medium (LB-SK-CONSUMER-17-12-B) | subscription |
+| refund_failed (operator) | a refund failed after it ended access: the member has neither access nor money | refund attempt |
+| cancel_failed (operator) | the provider did not take a cancel after a refund (rejected, error, unknown, or still billing) | cancel attempt |
+
+The two operator mails go to `mails.operator_email`, else the site's sender address (`emailsender`), never to the member. They carry the subscription id, the failure code and a link to the member page (`mails.manager_url`; set it, because the tick runs from cron, where the site's own manager URL may name `localhost`), and no personal data. One whose attempt was settled before it went out (a Retry went through) is skipped.
 
 - A mail counts as sent only after the mailer returned. A failure keeps it pending, with the error code and a back-off.
 - A mail whose occasion passed before it went out (the member paid, the cancel was taken back) is skipped.
 - The consent confirmation is the package's own listener of `aFinaSubscriptions.ConsentRecorded`. It waits until the consent is linked to the order of the initial period, so it never goes out without that order. When the mail fails, the listener throws, so the outbox keeps the confirmation pending and retries it.
-- `mails.enabled = false` turns all three off; a site that sends the confirmation itself then listens to the event.
+- `mails.enabled = false` turns all of them off, the operator mails included; a site that sends the confirmation itself then listens to the event.
 
 ## MCP tools
 
-With eMCP installed (and its permission and destructive markers), the package registers three tools on the server `mcp.server` (`content`):
+With eMCP installed (and its permission and destructive markers), the package registers four tools on the server `mcp.server` (`content`):
 
 | tool | permission | does |
 |---|---|---|
 | `subscriptions.health` | `subscriptions_view` | read only: counts per status, past-due and grace subscriptions, those whose access ends within `days` (7), undelivered consent confirmations, failing mails, open refunds |
 | `subscriptions.member` | `subscriptions_view` | read only: one subscription by id or user id, as on the member page; the e-mail is masked |
 | `subscriptions.refund` | `subscriptions_refund` (and `afina_refund`) | destructive: refund last invoice and end now, with a reason. Refused without eMCP's destructive tools and the `mcp:destructive` scope, also on an eMCP that does not gate it |
+| `subscriptions.retry` | `subscriptions_refund` (and `afina_refund`) | destructive: Retry for one paid period (`period`, from `subscriptions.member`), as on the member page: a failed refund once more for what is due less what was refunded since, a failed or unasked provider cancel. Never a second refund. The same `mcp:destructive` gate |
 
 ## Events
 
@@ -259,6 +268,8 @@ If the policy hides members the consumer needs, it fails permanently with `MINIM
 `php artisan afsub:tick` runs every minute through the aFina schedule. Each step is bounded and safe to repeat. The tick never charges. It:
 
 - lets deadlines pass;
+- asks the provider cancel of a refund that ended access before the process stopped, once (no money moves);
+- records refunds aFina failed after they ended access, and queues one operator mail per failed refund or cancel attempt;
 - ends access for subscriptions whose grace window ran out, without calling the provider (only the provider's dunning ends billing);
 - reads back scheduled changes that are still shown after their time;
 - settles waiting periods;

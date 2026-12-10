@@ -5,7 +5,8 @@ namespace Elcreator\aFinaSubscriptions\Refunds;
 /**
  * What a refund action did: the refund of the period ($status is `covered` when earlier refunds, e.g. one made in the
  * provider's dashboard, already returned the amount and nothing was sent), whether access ended, and how the provider
- * answered the cancel (`confirmed`, `pending`, `unknown`, `rejected`, `error`, or `not_needed` when it no longer bills).
+ * answered the cancel (`confirmed`, `pending`, `unknown`, `rejected`, `error`, or `not_needed` when it no longer bills or
+ * another refund of the subscription already has a confirmed or open cancel).
  */
 final readonly class RefundReceipt
 {

@@ -12,7 +12,7 @@ use Illuminate\Container\Container;
  */
 final class ToolProvider implements Contract
 {
-    public const TOOLS = [Tools\HealthTool::class, Tools\MemberTool::class, Tools\RefundTool::class];
+    public const TOOLS = [Tools\HealthTool::class, Tools\MemberTool::class, Tools\RefundTool::class, Tools\RetryTool::class];
 
     /** The eMCP contracts the tools implement; without any of them the tools are not offered at all. */
     public const CONTRACTS = [

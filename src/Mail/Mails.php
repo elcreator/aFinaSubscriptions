@@ -4,7 +4,9 @@ namespace Elcreator\aFinaSubscriptions\Mail;
 
 use Carbon\Carbon;
 use Elcreator\aFinaSubscriptions\History\History;
+use Elcreator\aFinaSubscriptions\aFinaSubscriptionsServiceProvider;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
+use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\Settings;
 use Elcreator\aFinaSubscriptions\State\Status;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
@@ -25,6 +27,8 @@ use Illuminate\Support\Facades\DB;
  *   cancel after a resume is confirmed again.
  * - `consent`: the confirmation of the withdrawal consent on a durable medium (LB-SK-CONSUMER-17-12-B), sent when R01's
  *   outbox fires `aFinaSubscriptions.ConsentRecorded`; ref `consent`.
+ * - `refund_failed`, `cancel_failed`: to the operator, not the member. A refund that failed after it ended access, or
+ *   a provider cancel that did not go through; ref `<refund id>#<attempt>`, so each failed attempt is told once.
  *
  * A mail is claimed with a lease before it is sent and counts as sent only after the mailer returned. A failure keeps
  * it pending with the exception class and a back-off. A mail whose occasion passed before it went out (the member
@@ -37,6 +41,10 @@ final class Mails
     public const DUNNING = 'dunning';
     public const CANCEL = 'cancel';
     public const CONSENT = 'consent';
+    public const REFUND_FAILED = 'refund_failed';
+    public const CANCEL_FAILED = 'cancel_failed';
+    /** Mails to the operator: the address of the settings or the site's sender, never the member. */
+    public const OPERATOR = [self::REFUND_FAILED, self::CANCEL_FAILED];
 
     public const PENDING = 'pending';
     public const SENT = 'sent';
@@ -114,6 +122,39 @@ final class Mails
     }
 
     /**
+     * Queues an operator mail for each refund that failed after it ended access and each provider cancel that did not
+     * go through, once per attempt; from the tick, after Refunds::settleFailures().
+     *
+     * @return int mails queued
+     */
+    public function alertOperator(int $limit = 100): int
+    {
+        if (!$this->settings->mailsEnabled) {
+            return 0;
+        }
+
+        $count = 0;
+        $failed = DB::table(Refunds::TABLE)->where(static fn ($q) => $q->where(static fn ($r) => $r->where('status', 'failed')->whereNotNull('ended_access_at'))
+            ->orWhereIn('provider_cancel', Refunds::CANCEL_FAILED))->lazyById(200);
+
+        foreach ($failed as $refund) {
+            if ($count >= $limit) {
+                break;
+            }
+
+            if ($refund->status === 'failed' && $refund->ended_access_at !== null) {
+                $count += $this->queue((int) $refund->subscription_id, self::REFUND_FAILED, $refund->id . '#' . $refund->attempt) ? 1 : 0;
+            }
+
+            if (in_array($refund->provider_cancel, Refunds::CANCEL_FAILED, true)) {
+                $count += $this->queue((int) $refund->subscription_id, self::CANCEL_FAILED, $refund->id . '#' . $refund->cancel_attempt) ? 1 : 0;
+            }
+        }
+
+        return $count;
+    }
+
+    /**
      * Sends due mails: all, or those of one subscription (and kind).
      *
      * @return int mails sent
@@ -180,7 +221,8 @@ final class Mails
         }
 
         try {
-            $to = ($this->recipients)()->email((string) $row->environment, (string) $row->local_user_id);
+            $to = in_array($mail->kind, self::OPERATOR, true) ? $this->operator()
+                : ($this->recipients)()->email((string) $row->environment, (string) $row->local_user_id);
 
             if ($to === null) {
                 throw new MailNotSent('no_recipient');
@@ -259,9 +301,53 @@ final class Mails
                     'order' => $consent['order_id'],
                 ])];
 
+            case self::REFUND_FAILED:
+            case self::CANCEL_FAILED:
+                [$refundId, $attempt] = array_pad(explode('#', (string) $mail->ref, 2), 2, '');
+                $refund = DB::table(Refunds::TABLE)->where('id', (int) $refundId)->where('subscription_id', $row->id)->first();
+                // Only while that attempt is still the failed one: a retry or a later state may have settled it.
+                $still = $refund !== null && ($mail->kind === self::REFUND_FAILED
+                    ? $refund->status === 'failed' && (string) $refund->attempt === $attempt
+                    : in_array($refund->provider_cancel, Refunds::CANCEL_FAILED, true) && (string) $refund->cancel_attempt === $attempt);
+
+                if (!$still) {
+                    return null;
+                }
+
+                // No personal data: the member page shows who it is.
+                $operator = ['site' => $replace['site'], 'plan' => $replace['plan'], 'subscription' => (string) $row->uuid,
+                    'environment' => (string) $row->environment, 'link' => $this->memberUrl((string) $row->uuid),
+                    'code' => (string) ($mail->kind === self::REFUND_FAILED ? $refund->error_code : $refund->provider_cancel)];
+
+                return [self::text('mail_' . $mail->kind . '_subject', $operator), self::text('mail_' . $mail->kind . '_body', $operator)];
+
             default:
                 return null;
         }
+    }
+
+    /** The operator's address: the package setting, else the site's sender. */
+    private function operator(): string
+    {
+        if ($this->settings->operatorEmail !== '') {
+            return $this->settings->operatorEmail;
+        }
+
+        try {
+            $sender = trim((string) evo()->getConfig('emailsender', ''));
+        } catch (\Throwable) {
+            $sender = '';
+        }
+
+        return filter_var($sender, FILTER_VALIDATE_EMAIL) ? $sender : throw new MailNotSent('no_operator');
+    }
+
+    /** The member page in the manager module; the setting, else the site's manager URL. */
+    private function memberUrl(string $uuid): string
+    {
+        $base = $this->settings->managerUrl !== '' ? $this->settings->managerUrl : (defined('MODX_MANAGER_URL') ? (string) MODX_MANAGER_URL : '');
+
+        return $base . 'modules/' . md5(aFinaSubscriptionsServiceProvider::NAME) . '?' . http_build_query(['member' => $uuid]);
     }
 
     private function finish(object $mail, string $status, ?string $sentAt): void

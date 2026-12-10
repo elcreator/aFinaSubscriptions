@@ -238,3 +238,79 @@ it('registers no consent listener when mails are off', function () {
 
     expect($this->app['events']->hasListeners(Elcreator\aFinaSubscriptions\Withdrawal\Consents::RECORDED_EVENT))->toBeFalse();
 });
+
+/** Boots with an operator address and manager URL, the fakes bound again. */
+function afsubOperatorBoot(object $test, array $mails = []): void
+{
+    $test->app = afsubBoot(['mails' => $mails + ['enabled' => true, 'operator_email' => 'ops@example.test', 'manager_url' => 'https://site.example.test/manager']]);
+    $test->mailer = new AfsubFakeMailer();
+    $test->app->instance(Mailer::class, $test->mailer);
+    $test->app->instance(Recipients::class, new AfsubFakeRecipients());
+}
+
+function afsubOperatorMails(AfsubFakeMailer $mailer): array
+{
+    return array_values(array_filter($mailer->sent, static fn ($m) => $m['to'] === 'ops@example.test'));
+}
+
+it('mails the operator once per failed provider cancel attempt, with the member page and no member e-mail', function () {
+    afsubOperatorBoot($this);
+    $uuid = afsubInterruptedRefund();
+    afsubMock()->subscriptions = [];
+
+    afsubTick();
+    afsubTick();
+    $first = afsubOperatorMails($this->mailer);
+    Illuminate\Container\Container::getInstance()->make(Elcreator\aFinaSubscriptions\Refunds\Refunds::class)->retry($uuid, afsubPeriod('in_2')->uuid);
+    afsubTick();
+    $mails = DB::table('afsub_mails')->where('kind', 'cancel_failed')->orderBy('id')->get();
+
+    expect($first)->toHaveCount(1)
+        ->and($first[0]['subject'])->toContain('Provider cancel failed')
+        ->and($first[0]['body'])->toContain('https://site.example.test/manager/modules/' . md5('aFinaSubscriptions') . '?member=' . $uuid)
+        ->and($first[0]['body'])->toContain('rejected')
+        ->and($first[0]['body'])->not->toContain('member42@')
+        ->and(afsubOperatorMails($this->mailer))->toHaveCount(2)
+        ->and($mails->pluck('status')->all())->toBe(['sent', 'sent'])
+        ->and(collect($this->mailer->sent)->where('to', 'member42@example.test')->count())->toBe(0);
+});
+
+it('mails the operator once when a refund fails after it ended access, through the site sender by default', function () {
+    afsubOperatorBoot($this, ['operator_email' => '']);
+    AfsubTestCore::$config['emailsender'] = 'sender@example.test';
+    $uuid = afsubRenewed();
+    AfsubTestCore::$loginUserId = 1;
+    AfsubTestCore::$permissions = ['subscriptions_view', 'subscriptions_refund', 'afina_refund'];
+    afsubAt('2027-01-10 12:00:00');
+    afsubMock()->nextRefund = Elcreator\aFina\Finance\Data\OutcomeStatus::PENDING;
+    Illuminate\Container\Container::getInstance()->make(Elcreator\aFinaSubscriptions\Refunds\Refunds::class)->endNow($uuid, 'Ended');
+    afsubAt('2027-01-10 12:31:00');
+    afsubRefundFailedLater('in_2');
+
+    afsubTick();
+    afsubTick();
+    $sent = array_values(array_filter($this->mailer->sent, static fn ($m) => $m['to'] === 'sender@example.test'));
+    AfsubTestCore::$config = [];
+
+    expect($sent)->toHaveCount(1)
+        ->and($sent[0]['subject'])->toContain('Refund failed')
+        ->and($sent[0]['body'])->toContain('expired_card')
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+});
+
+it('skips an operator mail whose failed attempt was settled before it went out', function () {
+    afsubOperatorBoot($this);
+    $uuid = afsubInterruptedRefund();
+    $remote = afsubMock()->subscriptions;
+    afsubMock()->subscriptions = [];
+    $this->mailer->fail = true;
+    afsubTick();
+    afsubMock()->subscriptions = $remote;
+    Illuminate\Container\Container::getInstance()->make(Elcreator\aFinaSubscriptions\Refunds\Refunds::class)->retry($uuid, afsubPeriod('in_2')->uuid);
+    $this->mailer->fail = false;
+    afsubAt('2027-01-10 14:00:00');
+    afsubTick();
+
+    expect(afsubOperatorMails($this->mailer))->toBe([])
+        ->and(DB::table('afsub_mails')->where('kind', 'cancel_failed')->value('status'))->toBe('skipped');
+});

@@ -238,7 +238,7 @@ it('boots: registers the module views, the consent listener and the MCP tools', 
     (new Elcreator\aFinaSubscriptions\aFinaSubscriptionsServiceProvider($this->app))->boot();
 
     expect($this->app['events']->hasListeners(Elcreator\aFinaSubscriptions\Withdrawal\Consents::RECORDED_EVENT))->toBeTrue()
-        ->and($registry->toolsFor('content'))->toHaveCount(3)
+        ->and($registry->toolsFor('content'))->toHaveCount(4)
         ->and($this->app['view']->exists('aFinaSubscriptions::manager.page'))->toBeTrue();
 });
 
@@ -255,4 +255,18 @@ it('pages the subscriber list with links that replace the current page', functio
 
     expect($page)->toContain('status=active&amp;page=1&amp;tab=subscribers')->toContain('status=active&amp;page=3&amp;tab=subscribers')
         ->not->toContain('page=2&amp;tab=subscribers');
+});
+
+it('shows a provider cancel never asked after a refund with a Retry that asks it once', function () {
+    $uuid = afsubInterruptedRefund();
+    afsubAs(AFSUB_ADMIN);
+    $page = afsubGet(['member' => $uuid])->getContent();
+
+    $done = afsubPost('retry', ['subscription' => $uuid, 'period' => afsubPeriod('in_2')->uuid]);
+
+    expect($page)->toContain('the provider cancel was never asked')->toContain('/retry"')
+        ->and($done->headers->get('Location'))->toEndWith('&notice=retried')
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed')
+        ->and(collect(afsubMock()->subscriptionCalls)->where('method', 'cancel')->count())->toBe(1)
+        ->and(afsubMock()->refunds)->toHaveCount(1);
 });

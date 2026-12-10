@@ -7,10 +7,11 @@
 - Refund last invoice and end now, with a reason, through aFina's PaymentRefunder: one refund per period, never twice, also after a refund made in the provider's dashboard. Access ends at once and stays ended.
 - A withdrawal in service mode refunds the pro-rata rest of the first period and ends access.
 - Pending provider cancels are reconciled from later subscription states; failed cancels and refunds that failed after access ended show in health and on the member page, with a Retry action.
-- Known limit: a provider cancel interrupted before it was asked (process stopped right after the refund) is not shown or resumed yet; see Refunds in the README.
+- A provider cancel interrupted before it was asked (process stopped right after the refund) shows in health (`cancel_unrequested`) and on the member page with Retry, and the tick asks it once.
+- One operator mail per refund or provider cancel attempt that failed after access ended (`mails.operator_email`, else the site sender), linking the member page.
 - Mails: dunning on days 0 and 3, cancel confirmation and the consent confirmation, each once.
 - The consent confirmation waits for the initial period's order.
-- MCP tools `subscriptions.health`, `subscriptions.member` and `subscriptions.refund` (needs `mcp:destructive`).
+- MCP tools `subscriptions.health`, `subscriptions.member`, `subscriptions.refund` and `subscriptions.retry` (both need `mcp:destructive`).
 
 ## 0.1.0
 

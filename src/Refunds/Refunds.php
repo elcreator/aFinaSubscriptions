@@ -22,6 +22,7 @@ use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionRefused;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Time;
+use Elcreator\aFinaSubscriptions\Ticker;
 use Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -43,7 +44,8 @@ use Illuminate\Support\Str;
  * Access ends once the kernel holds the refund (requested, pending, unknown or confirmed). The provider is then asked
  * to cancel now: an explicit manager action, never the package's own decision.
  * A refund the kernel reports failed after it ended access, and a cancel that did not go through, are asked again by
- * retry() for that period only.
+ * retry() for that period only. A cancel never asked because the process stopped after access ended, or claimed but
+ * stopped before its answer, is asked by the tick (resumeCancels()).
  */
 final class Refunds
 {
@@ -68,9 +70,20 @@ final class Refunds
     public const CANCEL_OPEN = ['requested', 'pending'];
     /** Provider cancels that did not go through, or may not have: the member may still be billed. */
     public const CANCEL_FAILED = ['rejected', 'error', 'unknown', 'failed'];
+    /** Refund statuses after which run() ends access: the kernel holds the refund, or nothing was left to return. */
+    public const HELD = [RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN, RefundStatus::CONFIRMED, self::COVERED];
+
+    /** A sibling refund row's cancel in one of these covers the subscription: no second cancel goes out (unknown may have). */
+    private const CANCEL_COVERS = ['confirmed', 'requested', 'pending', 'unknown'];
+
+    /** After how long a claimed cancel without an answer counts as interrupted: well past the kernel's operation lease. */
+    public const CANCEL_STALE_MINUTES = 15;
 
     /** How far a declared withdrawal time may lie ahead of the clock. */
     public const SKEW_MINUTES = 5;
+
+    /** Refunds whose kernel record could not be read in the last settleFailures() scan. */
+    private int $lookupFailures = 0;
 
     /**
      * @param \Closure(): PaymentRefunder $refunder
@@ -293,13 +306,16 @@ final class Refunds
 
     /**
      * Asks the provider to stop billing now; access has already ended here. A confirmed cancel is not asked again. An
-     * open one (requested, pending) is looked up once: canceled confirms it, a billing state observed after the request
-     * fails it and asks again. An unknown one is asked again with the same key (the kernel never sends it twice), a
+     * open one (requested, pending) is looked up once: canceled confirms it, a billing state observed after a recorded
+     * pending answer fails it and asks again. A requested one has no answer recorded for its key yet, so billing never
+     * fails it: once stale it is sent again with the same key, and a throw then records unknown. An unknown one is asked again with the same key (the kernel never sends it twice), a
      * rejected or failed one with a new key. Subscription states delivered later settle open ones too (reconcileCancels).
+     * Not asked when a sibling refund row of the subscription has a confirmed or open cancel: recorded not_needed, and
+     * asked with a new key on a later call once no sibling covers it any more while the provider may still bill.
      */
     private function cancel(object $row, object $refund, string $actor): string
     {
-        if (in_array($refund->provider_cancel, ['confirmed', 'not_needed'], true)) {
+        if ($refund->provider_cancel === 'confirmed' || ($refund->provider_cancel === 'not_needed' && !$this->billsUncovered($row, $refund))) {
             return (string) $refund->provider_cancel;
         }
 
@@ -316,36 +332,45 @@ final class Refunds
         }
 
         if (in_array($refund->provider_cancel, self::CANCEL_OPEN, true)) {
+            // A stale claim goes on without a connection: recorded as an error, so the operator hears of it.
             if ($context === null) {
-                return (string) $refund->provider_cancel;
+                if (!$this->stale($refund)) {
+                    return (string) $refund->provider_cancel;
+                }
+            } else {
+                $refund = $this->lookUp($row, $refund, $context);
             }
 
-            try {
-                $state = ($this->recurring)()->subscription($context, (string) $row->subscription_ref);
-                // Read now, so after the request whatever time the provider puts on it.
-                self::reconcileCancels((int) $row->id, $state->status, $state->observedAt, (int) $refund->id, true);
-            } catch (\Throwable) {
-                // Not readable now: the open cancel stays open until a state arrives or the next attempt.
-            }
-
-            $refund = DB::table(self::TABLE)->where('id', $refund->id)->first();
-
-            if ($refund->provider_cancel !== 'failed') {
+            if ($refund->provider_cancel !== 'failed' && !$this->stale($refund)) {
                 return (string) $refund->provider_cancel;
             }
         }
 
-        $attempt = max(1, (int) $refund->cancel_attempt + (in_array($refund->provider_cancel, ['rejected', 'error', 'failed'], true) ? 1 : 0));
+        $attempt = max(1, (int) $refund->cancel_attempt + (in_array($refund->provider_cancel, ['rejected', 'error', 'failed', 'not_needed'], true) ? 1 : 0));
 
-        // Claims the attempt against the row as read: a concurrent click or a state applied meanwhile wins.
-        if (!$this->claim($refund, 'requested', $attempt)) {
-            return $this->cancelState($refund);
+        // A stale claim the read did not settle keeps its attempt, so its key: the kernel never sends one key twice.
+        // Claims the attempt against the row as read: a concurrent click or a state applied meanwhile wins. Under the
+        // subscription's lock, so two refund rows of one subscription never both send a cancel.
+        $claimed = DB::transaction(function () use ($row, $refund, $attempt) {
+            DB::table(SubscriptionStore::TABLE)->where('id', $row->id)->lockForUpdate()->first();
+            $covered = DB::table(self::TABLE)->where('subscription_id', $row->id)->where('id', '<>', $refund->id)
+                ->whereIn('provider_cancel', self::CANCEL_COVERS)->exists();
+
+            return $covered ? ($this->claim($refund, 'not_needed', (int) $refund->cancel_attempt) ? 'not_needed' : null)
+                : ($this->claim($refund, 'requested', $attempt) ? 'requested' : null);
+        });
+
+        if ($claimed !== 'requested') {
+            return $claimed ?? $this->cancelState($refund);
         }
+
+        // A failure of this call says nothing of the stale claim's own send, which may have reached the provider.
+        $resend = $refund->provider_cancel === 'requested';
 
         try {
             $answer = ($this->recurring)()->cancel($context ?? throw new \RuntimeException('No connection.'), (string) $row->subscription_ref, false, 'afsub:refund_cancel:' . $refund->uuid . ':' . $attempt);
         } catch (\Throwable) {
-            return $this->answered($refund, $attempt, 'error');
+            return $this->answered($refund, $attempt, $resend ? 'unknown' : 'error');
         }
 
         return $this->answered($refund, $attempt, match ($answer->status) {
@@ -356,10 +381,148 @@ final class Refunds
         });
     }
 
+    /** Whether a cancel recorded not_needed must be asked after all: billing may go on and no sibling cancel covers it now. */
+    private function billsUncovered(object $row, object $refund): bool
+    {
+        return $row->subscription_ref !== null && $row->provider_status !== SubscriptionContract::CANCELED
+            && !DB::table(self::TABLE)->where('subscription_id', $row->id)->where('id', '<>', $refund->id)->whereIn('provider_cancel', self::CANCEL_COVERS)->exists();
+    }
+
+    /** Reads the provider subscription once to settle an open cancel; returns the refund row as it stands after. */
+    private function lookUp(object $row, object $refund, ExecutionContext $context): object
+    {
+        try {
+            $state = ($this->recurring)()->subscription($context, (string) $row->subscription_ref);
+            // Read now, so after the request whatever time the provider puts on it.
+            self::reconcileCancels((int) $row->id, $state->status, $state->observedAt, (int) $refund->id, true);
+        } catch (\Throwable) {
+            // Not readable now: the open cancel stays open until a state arrives or the next attempt.
+        }
+
+        return DB::table(self::TABLE)->where('id', $refund->id)->first();
+    }
+
+    /** Whether the cancel was claimed long enough ago that its call must have stopped before an answer was recorded. */
+    private function stale(object $refund): bool
+    {
+        return $refund->provider_cancel === 'requested' && $refund->cancel_requested_at !== null
+            && strcmp((string) $refund->cancel_requested_at, Time::addMinutes($this->clock->now(), -self::CANCEL_STALE_MINUTES)) < 0;
+    }
+
+    /**
+     * Refunds that ended access but whose provider cancel was never asked: the process stopped in between. Access
+     * ended once ended_access_at is set, or once the subscription is revoked while the refund was held (a stop right
+     * after revoke(), before ended_access_at was written).
+     */
+    public static function unrequestedCancels(): \Illuminate\Database\Query\Builder
+    {
+        return DB::table(self::TABLE . ' as r')->join(SubscriptionStore::TABLE . ' as s', 's.id', '=', 'r.subscription_id')
+            ->whereNull('r.provider_cancel')
+            ->where(static fn ($q) => $q->whereNotNull('r.ended_access_at')
+                ->orWhere(static fn ($h) => $h->whereNotNull('s.revoked_at')->whereIn('r.status', self::HELD)))
+            ->select('r.*');
+    }
+
+    /** Whether this refund ended access and its provider cancel was never asked (see unrequestedCancels()). */
+    public static function cancelUnrequested(object $refund, object $subscription): bool
+    {
+        return $refund->provider_cancel === null
+            && ($refund->ended_access_at !== null || ($subscription->revoked_at !== null && in_array($refund->status, self::HELD, true)));
+    }
+
+    /**
+     * From the tick: asks the provider cancel of a refund that ended access before the process stopped, once, and
+     * recovers a claimed cancel whose call stopped before its answer (stale). Only cancel(), never the refund: no money
+     * moves here. A cancel answered rejected or failed leaves this list and waits for a manager's Retry.
+     *
+     * @return int cancels asked or settled
+     */
+    public function resumeCancels(int $limit = 100): int
+    {
+        $count = 0;
+
+        foreach (self::unrequestedCancels()->orderBy('r.id')->limit($limit)->get() as $refund) {
+            $row = $this->store->find((int) $refund->subscription_id);
+
+            if ($row === null) {
+                continue;
+            }
+
+            if ($refund->ended_access_at === null) {
+                DB::table(self::TABLE)->where('id', $refund->id)->whereNull('ended_access_at')->update(['ended_access_at' => (string) $row->revoked_at]);
+            }
+
+            $this->cancel($row, $refund, Ticker::ACTOR);
+            $count++;
+        }
+
+        // Each recovery claims the attempt again (a new cancel_requested_at), so it leaves this list for another stale period.
+        $stale = DB::table(self::TABLE)->where('provider_cancel', 'requested')
+            ->where('cancel_requested_at', '<', Time::addMinutes($this->clock->now(), -self::CANCEL_STALE_MINUTES))->orderBy('id')->limit($limit)->get();
+
+        foreach ($stale as $refund) {
+            $row = $this->store->find((int) $refund->subscription_id);
+
+            if ($row !== null) {
+                $this->cancel($row, $refund, Ticker::ACTOR);
+                $count++;
+            }
+        }
+
+        return $count;
+    }
+
+    /**
+     * From the tick: records refunds the kernel reports settled after they ended access, so each failure is seen once
+     * (health, operator mail) whether or not a manager opens the member page, and confirmed ones are not asked again.
+     *
+     * A refund whose record cannot be read is skipped and counted (lookupFailures()), never blocking the others.
+     *
+     * @return int refunds found failed
+     */
+    public function settleFailures(): int
+    {
+        $count = 0;
+        $this->lookupFailures = 0;
+        // All of them, as health reads them: few, and a page limit could starve those after it.
+        $open = DB::table(self::TABLE)->whereIn('status', [RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN])
+            ->whereNotNull('ended_access_at')->whereNotNull('refund_id')->lazyById(200);
+
+        foreach ($open as $refund) {
+            try {
+                $record = $this->record($refund);
+            } catch (\Throwable) {
+                $this->lookupFailures++;
+
+                continue;
+            }
+
+            // Confirmed ones are recorded too, so settled rows leave this scan; only failures are counted.
+            if (in_array($record?->status, self::SETTLED, true)) {
+                $failed = $record->status === RefundStatus::FAILED;
+                $updated = DB::table(self::TABLE)->where('id', $refund->id)->where('idempotency_key', $refund->idempotency_key)->where('status', $refund->status)
+                    ->update(['status' => $record->status, 'error_code' => !$failed || $record->errorCode === null ? null : substr((string) $record->errorCode, 0, 64),
+                        'updated_at' => Carbon::now()]);
+                $count += $failed ? $updated : 0;
+            }
+        }
+
+        return $count;
+    }
+
+    /** Refunds the last settleFailures() scan skipped because their kernel record could not be read. */
+    public function lookupFailures(): int
+    {
+        return $this->lookupFailures;
+    }
+
     private function claim(object $refund, string $answer, int $attempt): bool
     {
         return DB::table(self::TABLE)->where('id', $refund->id)->where('cancel_attempt', $refund->cancel_attempt)
             ->where(static fn ($q) => $refund->provider_cancel === null ? $q->whereNull('provider_cancel') : $q->where('provider_cancel', $refund->provider_cancel))
+            // A requested claim also by its lease: two ticks reclaiming one stale claim must not both send.
+            ->when($refund->provider_cancel === 'requested', static fn ($q) => $refund->cancel_requested_at === null
+                ? $q->whereNull('cancel_requested_at') : $q->where('cancel_requested_at', $refund->cancel_requested_at))
             ->update(['provider_cancel' => $answer, 'cancel_attempt' => $attempt, 'updated_at' => Carbon::now()]
                 + ($answer === 'requested' ? ['cancel_requested_at' => $this->clock->now()] : [])) === 1;
     }
@@ -380,8 +543,8 @@ final class Refunds
 
     /**
      * Follows the provider cancels of a subscription's refunds with a state of the provider subscription: canceled
-     * settles any unfinished one, active or past_due observed after the cancel was asked fails it (the member is still
-     * billed; the operator asks again with a new key).
+     * settles any unfinished one, active or past_due observed after the cancel was asked fails an answered one (the
+     * member is still billed; the operator asks again with a new key).
      */
     public static function reconcileCancels(int $subscriptionId, string $status, string $observedAt, ?int $refundId = null, bool $readNow = false): int
     {
@@ -390,7 +553,8 @@ final class Refunds
         return match ($status) {
             SubscriptionContract::CANCELED => $query->whereIn('provider_cancel', [...self::CANCEL_OPEN, ...self::CANCEL_FAILED])
                 ->update(['provider_cancel' => 'confirmed', 'updated_at' => Carbon::now()]),
-            SubscriptionContract::ACTIVE, SubscriptionContract::PAST_DUE => $query->whereIn('provider_cancel', [...self::CANCEL_OPEN, 'unknown', 'confirmed'])
+            // Not requested: no answer is recorded for its key, the call may still be on its way.
+            SubscriptionContract::ACTIVE, SubscriptionContract::PAST_DUE => $query->whereIn('provider_cancel', ['pending', 'unknown', 'confirmed'])
                 ->when(!$readNow, static fn ($q) => $q->whereNotNull('cancel_requested_at')->where('cancel_requested_at', '<', $observedAt))
                 ->update(['provider_cancel' => 'failed', 'updated_at' => Carbon::now()]),
             default => 0,
@@ -407,13 +571,19 @@ final class Refunds
             return (string) $refund->status;
         }
 
+        return $this->record($refund)?->status ?? (string) $refund->status;
+    }
+
+    /** aFina's record of a package refund the kernel took, or null. */
+    private function record(object $refund): ?object
+    {
         foreach (($this->queries)()->forPayment((string) $refund->payment_id) as $record) {
             if ($record->uuid === $refund->refund_id) {
-                return $record->status;
+                return $record;
             }
         }
 
-        return (string) $refund->status;
+        return null;
     }
 
     private static function reason(string $reason): string

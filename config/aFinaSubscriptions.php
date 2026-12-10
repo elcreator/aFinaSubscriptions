@@ -95,6 +95,12 @@ return [
         'dunning_days' => [0, 3],
         // The member's account page, linked from the mails (absolute URL); empty for none.
         'account_url' => '',
+        // Who is told when a refund or a provider cancel failed after access ended (one mail per failed attempt,
+        // linking the member page). Empty: the site's sender address (emailsender).
+        'operator_email' => '',
+        // The manager's absolute URL for that link, e.g. https://example.com/manager/. Set it: the tick runs from
+        // cron, where the site's own manager URL may name localhost.
+        'manager_url' => '',
     ],
 
     // The Subscriptions module in the manager (Plans, Subscribers, member history, refunds).
@@ -103,7 +109,7 @@ return [
     ],
 
     // Tools for AI agents through eMCP, when it is installed: subscriptions.health, subscriptions.member and the
-    // destructive subscriptions.refund (needs the mcp:destructive scope).
+    // destructive subscriptions.refund and subscriptions.retry (need the mcp:destructive scope).
     'mcp' => [
         'enabled' => true,
         'server' => 'content',

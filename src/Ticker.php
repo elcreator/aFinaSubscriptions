@@ -11,6 +11,7 @@ use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFinaSubscriptions\Mail\Mails;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
+use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\Subscriptions\StateApplier;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Clock;
@@ -20,8 +21,10 @@ use Illuminate\Support\Facades\DB;
 use Psr\Log\LoggerInterface;
 
 /**
- * The scheduled pass (`afsub:tick`, every minute). It never charges and never ends billing: it lets deadlines pass
- * (a grace window that ran out ends access only; the provider's own dunning ends the subscription), reads back a
+ * The scheduled pass (`afsub:tick`, every minute). It never charges and never ends billing on its own: it lets deadlines pass
+ * (a grace window that ran out ends access only; the provider's own dunning ends the subscription), completes the
+ * provider cancel of a manager's refund that the process stopped before asking, queues an operator mail per refund or
+ * cancel that failed after access ended, reads back a
  * scheduled price change still shown after its time, settles periods that waited for their subscription, re-applies allocations
  * the kernel only reserved, hands due consent confirmations to listeners (counting those still undelivered) and purges
  * consent evidence past its retention. Each step is bounded and safe to repeat.
@@ -46,6 +49,7 @@ final class Ticker
         private Consents $consents,
         private ?LoggerInterface $logger = null,
         private ?Mails $mails = null,
+        private ?Refunds $refunds = null,
     ) {
     }
 
@@ -63,6 +67,10 @@ final class Ticker
             'unannounced' => $this->unannounced(),
             // Consent evidence is kept for the limitation period after the subscription ended (LB-SK-CIVIL-101, LB-EU-GDPR-5-1-CE).
             'purged' => $this->consents->purge(Time::addYears($now, -$this->settings->retentionYears), $limit),
+            'cancels_resumed' => $this->step('resume_cancels', fn () => $this->refunds?->resumeCancels($limit) ?? 0),
+            'refunds_failed' => $this->step('settle_failures', fn () => $this->refunds?->settleFailures() ?? 0),
+            'refund_lookups_failed' => $this->refundLookupsFailed(),
+            'operator_alerts' => $this->step('operator_alerts', fn () => $this->mails?->alertOperator($limit) ?? 0),
             'mails_queued' => $this->mails?->schedule($limit) ?? 0,
             'mailed' => $this->mails?->deliver(null, null, $limit) ?? 0,
         ];
@@ -162,11 +170,35 @@ final class Ticker
         return $count;
     }
 
+    /** Refunds the scan above could not read; a persistent one is warned of on every tick until it reads again. */
+    private function refundLookupsFailed(): int
+    {
+        $count = $this->refunds?->lookupFailures() ?? 0;
+
+        if ($count > 0) {
+            $this->logger?->warning("aFinaSubscriptions: {$count} refund record(s) of aFina could not be read; their failures are not recorded yet.");
+        }
+
+        return $count;
+    }
+
     private function context(object $row): ExecutionContext
     {
         $connection = ($this->connections)()->get((string) $row->connection_id);
 
         return new ExecutionContext((string) $row->environment, $connection->id(), $connection->accountKey(), IntegrationEvent::newId(), self::ACTOR);
+    }
+
+    /** A step that must not stop the rest of the pass, e.g. when aFina's refund records are not readable. */
+    private function step(string $name, \Closure $run): int
+    {
+        try {
+            return (int) $run();
+        } catch (\Throwable $e) {
+            $this->warn($name, $e);
+
+            return 0;
+        }
     }
 
     private function warn(string $step, \Throwable $e): void

@@ -362,3 +362,46 @@ function afsubDashboardRefund(string $invoice, int $amount, string $refundId = '
     afsubWebhook('evt_' . $refundId, 'refund.succeeded', ['payment_id' => 'pi_' . $invoice, 'payment_ref' => $period->payment_id, 'capture_id' => 'ch_' . $invoice,
         'amount_minor' => $amount, 'currency' => 'EUR', 'method' => 'card', 'occurred_at' => '2027-01-06T09:59:50.000Z', 'refund_id' => $refundId]);
 }
+
+/** The kernel learns that the period's refund, pending at the provider, failed. */
+function afsubRefundFailedLater(string $invoice, int $index = 0): void
+{
+    $period = afsubPeriod($invoice);
+    $request = afsubMock()->refunds[$index];
+    afsubWebhook('evt_rf_' . $index, 'refund.failed', ['payment_id' => 'pi_' . $invoice, 'payment_ref' => $period->payment_id, 'capture_id' => 'ch_' . $invoice,
+        'amount_minor' => $request['money']['amount_minor'], 'currency' => 'EUR', 'method' => 'card', 'occurred_at' => '2027-01-10T12:30:00.000Z',
+        'refund_id' => 're_mock_' . substr(hash('sha256', $request['idempotency_key']), 0, 16), 'failure_code' => 'expired_card']);
+}
+
+/**
+ * Stops the process once at the first refund-row update that writes $column: the exception escapes like a crash,
+ * leaving the database as it was just before that write.
+ */
+function afsubStopBefore(string $column): void
+{
+    $armed = true;
+    Illuminate\Support\Facades\DB::connection()->beforeExecuting(static function (string $sql) use (&$armed, $column) {
+        if ($armed && str_starts_with($sql, 'update "afsub_refunds" set "' . $column . '"')) {
+            $armed = false;
+
+            throw new RuntimeException('process stopped');
+        }
+    });
+}
+
+/** A refund that ended access, then the process stopped before the provider cancel was asked. */
+function afsubInterruptedRefund(string $stopBefore = 'provider_cancel'): string
+{
+    $uuid = afsubRenewed();
+    AfsubTestCore::$loginUserId = 1;
+    AfsubTestCore::$permissions = ['subscriptions_view', 'subscriptions_refund', 'afina_refund'];
+    afsubAt('2027-01-10 12:00:00');
+    afsubStopBefore($stopBefore);
+    $stopped = afsubCaught(fn () => Illuminate\Container\Container::getInstance()->make(Elcreator\aFinaSubscriptions\Refunds\Refunds::class)->endNow($uuid, 'Ended'));
+
+    if (!$stopped instanceof RuntimeException || $stopped->getMessage() !== 'process stopped') {
+        throw new LogicException('The refund did not stop where expected: ' . $stopped::class);
+    }
+
+    return $uuid;
+}
