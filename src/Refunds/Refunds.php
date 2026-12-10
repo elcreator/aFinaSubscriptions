@@ -22,6 +22,7 @@ use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionRefused;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Time;
+use Elcreator\aFinaSubscriptions\Ticker;
 use Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -43,7 +44,8 @@ use Illuminate\Support\Str;
  * Access ends once the kernel holds the refund (requested, pending, unknown or confirmed). The provider is then asked
  * to cancel now: an explicit manager action, never the package's own decision.
  * A refund the kernel reports failed after it ended access, and a cancel that did not go through, are asked again by
- * retry() for that period only.
+ * retry() for that period only. A cancel never asked because the process stopped after access ended is asked once by
+ * the tick (resumeCancels()).
  */
 final class Refunds
 {
@@ -68,6 +70,8 @@ final class Refunds
     public const CANCEL_OPEN = ['requested', 'pending'];
     /** Provider cancels that did not go through, or may not have: the member may still be billed. */
     public const CANCEL_FAILED = ['rejected', 'error', 'unknown', 'failed'];
+    /** Refund statuses after which run() ends access: the kernel holds the refund, or nothing was left to return. */
+    public const HELD = [RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN, RefundStatus::CONFIRMED, self::COVERED];
 
     /** How far a declared withdrawal time may lie ahead of the clock. */
     public const SKEW_MINUTES = 5;
@@ -354,6 +358,79 @@ final class Refunds
             OutcomeStatus::REJECTED => 'rejected',
             default => 'unknown',
         });
+    }
+
+    /**
+     * Refunds that ended access but whose provider cancel was never asked: the process stopped in between. Access
+     * ended once ended_access_at is set, or once the subscription is revoked while the refund was held (a stop right
+     * after revoke(), before ended_access_at was written).
+     */
+    public static function unrequestedCancels(): \Illuminate\Database\Query\Builder
+    {
+        return DB::table(self::TABLE . ' as r')->join(SubscriptionStore::TABLE . ' as s', 's.id', '=', 'r.subscription_id')
+            ->whereNull('r.provider_cancel')
+            ->where(static fn ($q) => $q->whereNotNull('r.ended_access_at')
+                ->orWhere(static fn ($h) => $h->whereNotNull('s.revoked_at')->whereIn('r.status', self::HELD)))
+            ->select('r.*');
+    }
+
+    /** Whether this refund ended access and its provider cancel was never asked (see unrequestedCancels()). */
+    public static function cancelUnrequested(object $refund, object $subscription): bool
+    {
+        return $refund->provider_cancel === null
+            && ($refund->ended_access_at !== null || ($subscription->revoked_at !== null && in_array($refund->status, self::HELD, true)));
+    }
+
+    /**
+     * From the tick: asks the provider cancel of a refund that ended access before the process stopped, once. Only
+     * cancel(), never the refund: no money moves here. A cancel answered rejected or failed leaves this list and waits
+     * for a manager's Retry.
+     *
+     * @return int cancels asked or settled
+     */
+    public function resumeCancels(int $limit = 100): int
+    {
+        $count = 0;
+
+        foreach (self::unrequestedCancels()->orderBy('r.id')->limit($limit)->get() as $refund) {
+            $row = $this->store->find((int) $refund->subscription_id);
+
+            if ($row === null) {
+                continue;
+            }
+
+            if ($refund->ended_access_at === null) {
+                DB::table(self::TABLE)->where('id', $refund->id)->whereNull('ended_access_at')->update(['ended_access_at' => (string) $row->revoked_at]);
+            }
+
+            $this->cancel($row, $refund, Ticker::ACTOR);
+            $count++;
+        }
+
+        return $count;
+    }
+
+    /**
+     * From the tick: records refunds the kernel reports failed after they ended access, so each failure is seen once
+     * (health, operator mail) whether or not a manager opens the member page.
+     *
+     * @return int refunds found failed
+     */
+    public function settleFailures(): int
+    {
+        $count = 0;
+        // All of them, as health reads them: few, and a page limit could starve those after it.
+        $open = DB::table(self::TABLE)->whereIn('status', [RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN])
+            ->whereNotNull('ended_access_at')->whereNotNull('refund_id')->lazyById(200);
+
+        foreach ($open as $refund) {
+            if ($this->current($refund) === RefundStatus::FAILED) {
+                $count += DB::table(self::TABLE)->where('id', $refund->id)->where('idempotency_key', $refund->idempotency_key)->where('status', $refund->status)
+                    ->update(['status' => RefundStatus::FAILED, 'updated_at' => Carbon::now()]);
+            }
+        }
+
+        return $count;
     }
 
     private function claim(object $refund, string $answer, int $attempt): bool

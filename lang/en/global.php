@@ -68,6 +68,7 @@ return [
     'ui_retry' => 'Retry',
     'ui_cancel_pending' => 'The provider has not confirmed the cancel yet: the member may still be billed.',
     'ui_cancel_failed' => 'The provider did not cancel: the member may still be billed. Retry to ask it again.',
+    'ui_cancel_unrequested' => 'Access ended, but the provider cancel was never asked: the member may still be billed. The next scheduled pass asks it; Retry asks it now.',
     'ui_notice_withdrawn' => 'The withdrawal was carried out: the rest of the first period was refunded and access ended.',
     'ui_failure_forbidden' => 'You may not refund. A refund needs subscriptions_refund and afina_refund.',
     'ui_failure_not_found' => 'No such subscription.',
@@ -122,6 +123,8 @@ return [
     'ui_mail_dunning' => 'Payment failed',
     'ui_mail_cancel' => 'Cancel confirmation',
     'ui_mail_consent' => 'Consent confirmation',
+    'ui_mail_refund_failed' => 'Operator: refund failed',
+    'ui_mail_cancel_failed' => 'Operator: provider cancel failed',
     'ui_reason' => 'Reason',
     'ui_refund_end_now' => 'Refund last invoice and end now',
     'ui_refund_end_now_help' => 'Refunds the last paid period through aFina, ends access at once and asks the provider to cancel. Earlier periods are kept. Money already refunded, also in the provider dashboard, is not refunded again.',
@@ -139,6 +142,10 @@ return [
     'mail_cancel_body' => "Hello,\n\nyour :plan subscription at :site is canceled. You keep access until :period_end and will not be charged again. You can resume it until then: :account",
     'mail_consent_subject' => 'Confirmation of your :plan subscription',
     'mail_consent_body' => "Hello,\n\nthis confirms your :plan subscription at :site, order :order.\n\nWhen you subscribed (:accepted_at) you agreed to the following (text version :version):\n\n:text\n\nThe withdrawal period is :days days from the conclusion of the contract.",
+    'mail_refund_failed_subject' => 'Refund failed after access ended (:site)',
+    'mail_refund_failed_body' => "A refund of the :plan subscription :subscription (:environment) failed after it had ended the member's access (code: :code). The member has no access and no money back.\n\nOpen the member page and use Retry: :link",
+    'mail_cancel_failed_subject' => 'Provider cancel failed (:site)',
+    'mail_cancel_failed_body' => "The payment provider did not take the cancel of the :plan subscription :subscription (:environment) after a refund ended its access (:code). The member may still be billed.\n\nOpen the member page and use Retry: :link",
 
     // The checkout box per withdrawal mode (config withdrawal.subscription_mode); :days is withdrawal.period_days.
     'withdrawal_text_service' => 'I ask for access to start right away. I know I can still withdraw within :days days of concluding the contract and will then pay for the part already provided, and that I lose the right of withdrawal once the service has been fully provided.',

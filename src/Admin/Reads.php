@@ -140,6 +140,7 @@ final class Reads
                     'cancel' => match (true) {
                         in_array($mine->provider_cancel, Refunds::CANCEL_OPEN, true) => 'pending',
                         in_array($mine->provider_cancel, Refunds::CANCEL_FAILED, true) => 'failed',
+                        Refunds::cancelUnrequested($mine, $row) => 'unrequested',
                         default => null,
                     }],
             ];
@@ -204,9 +205,10 @@ final class Reads
     /**
      * Package refunds not settled yet, as the kernel sees them now; those that failed after they ended access (failed:
      * no access and no money back); and those whose provider cancel is not confirmed yet (cancel_pending) or did not go
-     * through (cancel_failed): the member has no access but may still be billed. Each waits for a retry.
+     * through (cancel_failed), or was never asked because the process stopped after access ended (cancel_unrequested,
+     * asked by the next tick): the member has no access but may still be billed. Each waits for a retry.
      *
-     * @return array{count: int, failed: int, cancel_pending: int, cancel_failed: int}
+     * @return array{count: int, failed: int, cancel_pending: int, cancel_failed: int, cancel_unrequested: int}
      */
     private function openRefunds(): array
     {
@@ -223,7 +225,8 @@ final class Reads
             });
 
         return ['count' => $open, 'failed' => $failed, 'cancel_pending' => DB::table(Refunds::TABLE)->whereIn('provider_cancel', Refunds::CANCEL_OPEN)->count(),
-            'cancel_failed' => DB::table(Refunds::TABLE)->whereIn('provider_cancel', Refunds::CANCEL_FAILED)->count()];
+            'cancel_failed' => DB::table(Refunds::TABLE)->whereIn('provider_cancel', Refunds::CANCEL_FAILED)->count(),
+            'cancel_unrequested' => Refunds::unrequestedCancels()->count()];
     }
 
     /** @return array<string, mixed> */

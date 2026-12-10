@@ -238,7 +238,7 @@ it('boots: registers the module views, the consent listener and the MCP tools', 
     (new Elcreator\aFinaSubscriptions\aFinaSubscriptionsServiceProvider($this->app))->boot();
 
     expect($this->app['events']->hasListeners(Elcreator\aFinaSubscriptions\Withdrawal\Consents::RECORDED_EVENT))->toBeTrue()
-        ->and($registry->toolsFor('content'))->toHaveCount(3)
+        ->and($registry->toolsFor('content'))->toHaveCount(4)
         ->and($this->app['view']->exists('aFinaSubscriptions::manager.page'))->toBeTrue();
 });
 

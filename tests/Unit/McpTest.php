@@ -5,6 +5,8 @@ use Elcreator\aFinaSubscriptions\Mail\Recipients;
 use Elcreator\aFinaSubscriptions\Mcp\Tools\HealthTool;
 use Elcreator\aFinaSubscriptions\Mcp\Tools\MemberTool;
 use Elcreator\aFinaSubscriptions\Mcp\Tools\RefundTool;
+use Elcreator\aFinaSubscriptions\Mcp\Tools\RetryTool;
+use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use EvolutionCMS\eMCP\Services\ToolRegistry;
 use EvolutionCMS\eMCP\Support\CallPermissions;
 use Laravel\Mcp\Request;
@@ -33,16 +35,18 @@ function afsubCall(string $tool, array $args = []): array
     return [$response->isError(), json_decode($response->text, true)];
 }
 
-it('registers its three tools with eMCP under subscriptions.*', function () {
+it('registers its four tools with eMCP under subscriptions.*', function () {
     $this->app->instance(ToolRegistry::class, $registry = new ToolRegistry());
 
     expect(aFinaSubscriptionsServiceProvider::registerMcpTools($this->app))->toBeTrue()
-        ->and($registry->toolsFor('content'))->toBe([HealthTool::class, MemberTool::class, RefundTool::class])
+        ->and($registry->toolsFor('content'))->toBe([HealthTool::class, MemberTool::class, RefundTool::class, RetryTool::class])
         ->and($registry->rejected)->toBe([])
-        ->and(array_map(static fn ($c) => (new $c())->name(), $registry->toolsFor('content')))->toBe(['subscriptions.health', 'subscriptions.member', 'subscriptions.refund'])
+        ->and(array_map(static fn ($c) => (new $c())->name(), $registry->toolsFor('content')))->toBe(['subscriptions.health', 'subscriptions.member', 'subscriptions.refund', 'subscriptions.retry'])
         ->and((new HealthTool())->annotations())->toMatchArray(['readOnlyHint' => true])
         ->and((new RefundTool())->annotations())->toMatchArray(['destructiveHint' => true])
+        ->and((new RetryTool())->annotations())->toMatchArray(['destructiveHint' => true])
         ->and(RefundTool::permission())->toBe('subscriptions_refund')
+        ->and(RetryTool::permission())->toBe('subscriptions_refund')
         ->and(HealthTool::permission())->toBe('subscriptions_view');
 
     $this->app['config']->set('cms.settings.aFinaSubscriptions.mcp.enabled', false);
@@ -121,4 +125,40 @@ it('refuses the refund without afina_refund even when the payment holds nothing 
         ->and($refused)->toMatchArray(['error' => 'forbidden', 'status' => 403])
         ->and(afsubRow($uuid)->status)->toBe('active')
         ->and(Illuminate\Support\Facades\DB::table('afsub_refunds')->count())->toBe(0);
+});
+
+it('retries a refund that failed after access ended through subscriptions.retry: both refund keys, mcp:destructive, never twice', function () {
+    $uuid = afsubRenewed();
+    AfsubTestCore::$permissions = ['subscriptions_view', 'subscriptions_refund', 'afina_refund'];
+    CallPermissions::$destructive = true;
+    afsubAt('2027-01-10 12:00:00');
+    afsubMock()->nextRefund = OutcomeStatus::PENDING;
+    afsubCall(RefundTool::class, ['subscription' => $uuid, 'reason' => 'Agent']);
+    afsubAt('2027-01-10 12:31:00');
+    afsubRefundFailedLater('in_2');
+    $args = ['subscription' => $uuid, 'period' => afsubPeriod('in_2')->uuid];
+
+    CallPermissions::$destructive = false;
+    [$noScope, $scope] = afsubCall(RetryTool::class, $args);
+    CallPermissions::$destructive = true;
+    AfsubTestCore::$permissions = ['subscriptions_view', 'subscriptions_refund'];
+    [$noKey, $key] = afsubCall(RetryTool::class, $args);
+    AfsubTestCore::$permissions = ['subscriptions_view', 'subscriptions_refund', 'afina_refund'];
+    $refundsBefore = count(afsubMock()->refunds);
+    afsubMock()->nextRefund = OutcomeStatus::CONFIRMED;
+    [$error, $done] = afsubCall(RetryTool::class, $args);
+    [, $again] = afsubCall(RetryTool::class, $args);
+    [$missing, $none] = afsubCall(RetryTool::class, ['subscription' => $uuid, 'period' => '']);
+
+    expect($noScope)->toBeTrue()
+        ->and($scope)->toMatchArray(['error' => 'forbidden'])
+        ->and($noKey)->toBeTrue()
+        ->and($key)->toMatchArray(['error' => 'forbidden'])
+        ->and($refundsBefore)->toBe(1)
+        ->and($error)->toBeFalse()
+        ->and($done)->toMatchArray(['refund_status' => 'confirmed', 'amount_minor' => 690])
+        ->and($again['refund_id'])->toBe($done['refund_id'])
+        ->and(afsubMock()->refunds)->toHaveCount(2)
+        ->and($missing)->toBeTrue()
+        ->and($none)->toMatchArray(['refusal' => 'nothing_to_retry']);
 });

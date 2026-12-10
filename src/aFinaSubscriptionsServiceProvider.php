@@ -153,6 +153,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             $app->make(Consents::class),
             $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null,
             $app->make(Mails::class),
+            $app->make(Refunds::class),
         ));
 
         // Consumers go in when the registry appears, in every process: before the worker reads the minimisation policy.
