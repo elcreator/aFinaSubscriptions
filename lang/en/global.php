@@ -36,6 +36,7 @@ return [
     'refused_invalid_withdrawal_time' => 'Enter when the customer withdrew, not later than now.',
     'refused_refund_refused' => 'aFina refused the refund; nothing was sent.',
     'refused_refund_failed' => 'The payment provider refused the refund. Access was kept.',
+    'refused_refund_already_recorded' => 'This period has a refund of another kind already; nothing more was refunded.',
 
     // Manager permissions and the module.
     'permissions_group' => 'Subscriptions',

@@ -244,15 +244,29 @@ it('refuses a withdrawal outside the window, in the future or under the content 
     expect(afsubRefusal(fn () => afsubRefunds()->withdraw($content, '2026-12-07T09:59:00.000Z', 'Waived')))->toBe('withdrawal_waived');
 });
 
-it('does not refund a period twice when a withdrawal follows a refund of the same period', function () {
+it('refuses a withdrawal of a period refunded in full already, and refunds nothing again', function () {
     $uuid = afsubActive();
     afsubManager();
     afsubAt('2026-12-08 10:00:00');
     afsubRefunds()->endNow($uuid, 'Refund');
-    $again = afsubRefunds()->withdraw($uuid, '2026-12-08T09:00:00.000Z', 'Withdrawal');
+    $before = DB::table('afsub_refunds')->first();
 
-    expect($again->kind)->toBe('end_now')
-        ->and(afsubMock()->refunds)->toHaveCount(1);
+    expect(afsubRefusal(fn () => afsubRefunds()->withdraw($uuid, '2026-12-08T09:00:00.000Z', 'Withdrawal')))->toBe('refund_already_recorded')
+        ->and(afsubMock()->refunds)->toHaveCount(1)
+        ->and(DB::table('afsub_refunds')->first())->toEqual($before);
+});
+
+it('refuses to refund the last invoice after a withdrawal refund of it, and refunds nothing again', function () {
+    $uuid = afsubActive();
+    afsubManager();
+    afsubAt('2026-12-09 10:00:00');
+    afsubRefunds()->withdraw($uuid, '2026-12-08T09:59:00.000Z', 'Withdrawal by e-mail');
+    $before = DB::table('afsub_refunds')->first();
+
+    expect(afsubRefusal(fn () => afsubRefunds()->endNow($uuid, 'Refund the rest')))->toBe('refund_already_recorded')
+        ->and(afsubMock()->refunds)->toHaveCount(1)
+        ->and(DB::table('afsub_refunds')->first())->toEqual($before)
+        ->and(trans('aFinaSubscriptions::global.refused_refund_already_recorded'))->not->toBe('aFinaSubscriptions::global.refused_refund_already_recorded');
 });
 
 it('needs the kernel refund key too when nothing is sent to the kernel: covered or already confirmed', function () {

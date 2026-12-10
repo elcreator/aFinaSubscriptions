@@ -140,6 +140,11 @@ final class Refunds
     {
         $refund = $this->intent($row, $period, $kind, $wanted, $reason, $actor, $withdrawnAt);
 
+        // One refund row per period: a refund of the other kind recorded already is neither returned as this one nor topped up.
+        if ($refund->kind !== $kind) {
+            throw new SubscriptionRefused('refund_already_recorded');
+        }
+
         if (!in_array($refund->status, [self::COVERED, RefundStatus::CONFIRMED, RefundStatus::FAILED], true)) {
             $refund = $this->ask($refund, $period);
         }
