@@ -424,9 +424,12 @@ final class Refunds
             ->whereNotNull('ended_access_at')->whereNotNull('refund_id')->lazyById(200);
 
         foreach ($open as $refund) {
-            if ($this->current($refund) === RefundStatus::FAILED) {
+            $record = $this->record($refund);
+
+            if ($record?->status === RefundStatus::FAILED) {
                 $count += DB::table(self::TABLE)->where('id', $refund->id)->where('idempotency_key', $refund->idempotency_key)->where('status', $refund->status)
-                    ->update(['status' => RefundStatus::FAILED, 'updated_at' => Carbon::now()]);
+                    ->update(['status' => RefundStatus::FAILED, 'error_code' => $record->errorCode === null ? null : substr((string) $record->errorCode, 0, 64),
+                        'updated_at' => Carbon::now()]);
             }
         }
 
@@ -484,13 +487,19 @@ final class Refunds
             return (string) $refund->status;
         }
 
+        return $this->record($refund)?->status ?? (string) $refund->status;
+    }
+
+    /** aFina's record of a package refund the kernel took, or null. */
+    private function record(object $refund): ?object
+    {
         foreach (($this->queries)()->forPayment((string) $refund->payment_id) as $record) {
             if ($record->uuid === $refund->refund_id) {
-                return $record->status;
+                return $record;
             }
         }
 
-        return (string) $refund->status;
+        return null;
     }
 
     private static function reason(string $reason): string
