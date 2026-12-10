@@ -305,3 +305,34 @@ it('needs the kernel refund key too when nothing is sent to the kernel: covered 
     expect(afsubCaught(fn () => afsubRefunds()->endNow($confirmed, 'Again')))->toBeInstanceOf(Forbidden::class)
         ->and(collect(afsubMock()->subscriptionCalls)->where('method', 'cancel')->count())->toBe(1);
 });
+
+it('subtracts earlier refunds of the payment from the withdrawal entitlement', function () {
+    $uuid = afsubActive();
+    afsubManager();
+    afsubAt('2026-12-09 10:00:00');
+    $due = Container::getInstance()->make(Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow::class)->proRata($uuid, '2026-12-08T09:59:00.000Z');
+    $period = afsubPeriod('in_1');
+    afsubWebhook('evt_re_goodwill', 'refund.succeeded', ['payment_id' => 'pi_in_1', 'payment_ref' => $period->payment_id, 'capture_id' => 'ch_in_1',
+        'amount_minor' => 100, 'currency' => 'EUR', 'method' => 'card', 'occurred_at' => '2026-12-09T09:00:00.000Z', 'refund_id' => 're_goodwill']);
+
+    $receipt = afsubRefunds()->withdraw($uuid, '2026-12-08T09:59:00.000Z', 'Withdrawal by e-mail');
+
+    expect($receipt->amountMinor)->toBe($due['refund_minor'] - 100)
+        ->and(afsubMock()->refunds[0]['money']['amount_minor'])->toBe($due['refund_minor'] - 100);
+
+    $this->app = afsubBoot();
+    $other = afsubActive();
+    afsubManager();
+    afsubAt('2026-12-09 10:00:00');
+    $due = Container::getInstance()->make(Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow::class)->proRata($other, '2026-12-08T09:59:00.000Z');
+    $period = afsubPeriod('in_1');
+    afsubWebhook('evt_re_goodwill', 'refund.succeeded', ['payment_id' => 'pi_in_1', 'payment_ref' => $period->payment_id, 'capture_id' => 'ch_in_1',
+        'amount_minor' => $due['refund_minor'], 'currency' => 'EUR', 'method' => 'card', 'occurred_at' => '2026-12-09T09:00:00.000Z', 'refund_id' => 're_goodwill']);
+
+    $covered = afsubRefunds()->withdraw($other, '2026-12-08T09:59:00.000Z', 'Withdrawal by e-mail');
+
+    expect($covered->status)->toBe('covered')
+        ->and($covered->amountMinor)->toBe(0)
+        ->and(afsubMock()->refunds)->toBe([])
+        ->and(afsubRow($other)->status)->toBe('ended');
+});

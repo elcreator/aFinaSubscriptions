@@ -35,8 +35,8 @@ use Illuminate\Support\Str;
  *
  * One package refund per period (afsub_refunds). Its amount and kernel key are committed before the kernel is asked,
  * so a crash or a second click asks again with the same key and amount and the kernel answers with the same refund.
- * The amount is what the payment still holds: refunds already recorded by aFina (one made in the provider's
- * dashboard included) count, and when nothing is left nothing is sent (`covered`). Only a refusal before the kernel
+ * The amount is what is due (the whole period, or the withdrawal's pro-rata rest) less refunds of the payment already
+ * recorded by aFina (one made in the provider's dashboard included); when nothing is left nothing is sent (`covered`). Only a refusal before the kernel
  * reserved anything (RefundRefusedException) or a failed refund lets a later attempt recompute the amount; a failed
  * one gets a new key.
  *
@@ -165,7 +165,7 @@ final class Refunds
             return $existing;
         }
 
-        $amount = max(0, min($wanted, $this->remaining($period)));
+        $amount = max(0, min($wanted, (int) $period->amount_minor) - $this->held($period));
         $attempt = $existing === null ? 1 : (int) $existing->attempt + ($existing->status === RefundStatus::FAILED ? 1 : 0);
         $values = [
             'kind' => $kind,
@@ -216,8 +216,8 @@ final class Refunds
         return DB::table(self::TABLE)->where('id', $refund->id)->first();
     }
 
-    /** What the period's payment still holds: refunds that did not fail, aFina's and the provider's own, count. */
-    private function remaining(object $period): int
+    /** What was refunded of the period's payment already: refunds that did not fail, aFina's and the provider's own. */
+    private function held(object $period): int
     {
         $held = 0;
 
@@ -227,7 +227,7 @@ final class Refunds
             }
         }
 
-        return (int) $period->amount_minor - $held;
+        return $held;
     }
 
     /**

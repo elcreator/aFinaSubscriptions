@@ -170,7 +170,7 @@ A migration registers the keys, gives the Administrator role all three, and adds
 Never twice:
 
 - There is one package refund per period (`afsub_refunds`). Its amount and kernel key are stored before aFina is asked, so a crash or a second click asks again with the same key and amount, and aFina returns the same refund.
-- The amount is what the payment still holds. A refund made in the provider's dashboard counts, so the remainder is refunded, or nothing (`covered`) when it took everything.
+- The amount is what is due (the period, or the withdrawal's pro-rata rest) less what was refunded of the payment already. A refund made in the provider's dashboard counts, so only the difference is refunded, or nothing (`covered`) when earlier refunds reach what is due.
 - Both `subscriptions_refund` and `afina_refund` are checked before anything, also when nothing would be sent to aFina (covered, or a repeat of a confirmed refund): those still end access and billing. A refusal by aFina before anything was reserved changes nothing and may be retried. A refund the provider failed keeps access; a retry gets a new key.
 
 Access ends once aFina holds the refund (requested, pending, unknown or confirmed). The subscription is then `ended` for good (`revoked_at`): no later provider state or payment gives access or an allowance again. The provider cancel is a manager's explicit action; the package still never cancels on its own.
