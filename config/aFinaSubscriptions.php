@@ -97,6 +97,13 @@ return [
         'account_url' => '',
     ],
 
+    // Tools for AI agents through eMCP, when it is installed: subscriptions.health, subscriptions.member and the
+    // destructive subscriptions.refund (needs the mcp:destructive scope).
+    'mcp' => [
+        'enabled' => true,
+        'server' => 'content',
+    ],
+
     'reconcile' => [
         // A scheduled price change still pending this long after its time is read back from the provider.
         'pending_after_minutes' => 60,
