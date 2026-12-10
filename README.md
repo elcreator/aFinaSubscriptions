@@ -185,6 +185,7 @@ Outcomes that come later are followed up:
 - The operator gets one mail for each failed refund attempt (after access ended) and each failed cancel attempt, with a link to the member page (see Mails).
 - An answer is recorded only for the attempt (key) that asked and under the claim it made, so a slow answer never overwrites a newer attempt, nor the answer of a tick that reclaimed a stale cancel with the same key.
 - A refund whose kernel record cannot be read is skipped by the tick's scan and counted (`refund_lookups_failed`, with a log warning on every tick); the other refunds are still recorded.
+- A provider cancel the tick cannot resume because its row throws is skipped and counted (`cancel_resumes_failed`, with a log warning); the other cancels are still resumed, and the next tick asks it again.
 
 Known limits (fail-closed on purpose):
 - A refund row whose cancel was left to a sibling row (`not_needed`) is asked again only by its Retry once that sibling's cancel failed; the tick does not ask it on its own, as it does not ask the failed sibling either. The failed sibling is what health and the operator mail report.

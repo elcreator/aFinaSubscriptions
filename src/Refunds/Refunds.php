@@ -85,6 +85,8 @@ final class Refunds
     /** Refunds whose kernel record could not be read in the last settleFailures() scan. */
     private int $lookupFailures = 0;
 
+    private int $resumeFailures = 0;
+
     /**
      * @param \Closure(): PaymentRefunder $refunder
      * @param \Closure(): RefundQueries $queries
@@ -436,25 +438,32 @@ final class Refunds
      * recovers a claimed cancel whose call stopped before its answer (stale). Only cancel(), never the refund: no money
      * moves here. A cancel answered rejected or failed leaves this list and waits for a manager's Retry.
      *
+     * A row that throws is skipped and counted (resumeFailures()), never stopping the others; the next tick asks it again.
+     *
      * @return int cancels asked or settled
      */
     public function resumeCancels(int $limit = 100): int
     {
         $count = 0;
+        $this->resumeFailures = 0;
 
         foreach (self::unrequestedCancels()->orderBy('r.id')->limit($limit)->get() as $refund) {
-            $row = $this->store->find((int) $refund->subscription_id);
+            try {
+                $row = $this->store->find((int) $refund->subscription_id);
 
-            if ($row === null) {
-                continue;
+                if ($row === null) {
+                    continue;
+                }
+
+                if ($refund->ended_access_at === null) {
+                    DB::table(self::TABLE)->where('id', $refund->id)->whereNull('ended_access_at')->update(['ended_access_at' => (string) $row->revoked_at]);
+                }
+
+                $this->cancel($row, $refund, Ticker::ACTOR);
+                $count++;
+            } catch (\Throwable) {
+                $this->resumeFailures++;
             }
-
-            if ($refund->ended_access_at === null) {
-                DB::table(self::TABLE)->where('id', $refund->id)->whereNull('ended_access_at')->update(['ended_access_at' => (string) $row->revoked_at]);
-            }
-
-            $this->cancel($row, $refund, Ticker::ACTOR);
-            $count++;
         }
 
         // Each recovery claims the attempt again (a new cancel_requested_at), so it leaves this list for another stale period.
@@ -462,15 +471,25 @@ final class Refunds
             ->where('cancel_requested_at', '<', Time::addMinutes($this->clock->now(), -self::CANCEL_STALE_MINUTES))->orderBy('id')->limit($limit)->get();
 
         foreach ($stale as $refund) {
-            $row = $this->store->find((int) $refund->subscription_id);
+            try {
+                $row = $this->store->find((int) $refund->subscription_id);
 
-            if ($row !== null) {
-                $this->cancel($row, $refund, Ticker::ACTOR);
-                $count++;
+                if ($row !== null) {
+                    $this->cancel($row, $refund, Ticker::ACTOR);
+                    $count++;
+                }
+            } catch (\Throwable) {
+                $this->resumeFailures++;
             }
         }
 
         return $count;
+    }
+
+    /** Rows the last resumeCancels() skipped because they threw. */
+    public function resumeFailures(): int
+    {
+        return $this->resumeFailures;
     }
 
     /**

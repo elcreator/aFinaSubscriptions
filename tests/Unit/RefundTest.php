@@ -910,3 +910,32 @@ it('keeps the cancel a reclaiming tick confirmed when the first call, past its l
         ->and(afsubCancelKeys())->toHaveCount(1)
         ->and(afsubCancelHealth())->toBe([0, 0]);
 });
+
+it('resumes the other cancels of the tick when one row throws, counts it, and resumes that one on the next tick (R02c)', function (string $mine, string $sibling, int $keys) {
+    $uuid = $mine === 'unrequested' ? afsubInterruptedRefund() : afsubClaimedCancel();
+    afsubSiblingRefund($uuid, 'requested');
+    afsubAt('2027-01-10 12:20:00');
+    // The first row of the pass (lower id, this one) throws on its claim; the sibling's stale claim comes after.
+    $armed = true;
+    DB::connection()->beforeExecuting(static function (string $sql, array $bindings) use (&$armed) {
+        if ($armed && str_starts_with($sql, 'update "afsub_refunds" set "provider_cancel"') && ($bindings[0] ?? null) === 'not_needed') {
+            $armed = false;
+
+            throw new RuntimeException('row broke');
+        }
+    });
+
+    $tick = afsubTickNow();
+    $siblingAfter = DB::table('afsub_refunds')->where('kind', 'withdrawal')->value('provider_cancel');
+    $next = afsubTickNow();
+
+    expect($tick)->toMatchArray(['cancels_resumed' => 1, 'cancel_resumes_failed' => 1])
+        ->and($siblingAfter)->toBe($sibling)
+        ->and($next)->toMatchArray(['cancels_resumed' => 1, 'cancel_resumes_failed' => 0])
+        ->and(DB::table('afsub_refunds')->where('kind', 'end_now')->value('provider_cancel'))->toBeIn(['confirmed', 'not_needed'])
+        ->and(afsubCancelKeys())->toHaveCount($keys);
+})->with([
+    'in the unrequested pass' => ['unrequested', 'confirmed', 1],
+    // Its own stale claim still covers the sibling, which is recorded not needed; the next tick asks this one.
+    'in the stale pass' => ['stale', 'not_needed', 1],
+]);

@@ -68,6 +68,7 @@ final class Ticker
             // Consent evidence is kept for the limitation period after the subscription ended (LB-SK-CIVIL-101, LB-EU-GDPR-5-1-CE).
             'purged' => $this->consents->purge(Time::addYears($now, -$this->settings->retentionYears), $limit),
             'cancels_resumed' => $this->step('resume_cancels', fn () => $this->refunds?->resumeCancels($limit) ?? 0),
+            'cancel_resumes_failed' => $this->cancelResumesFailed(),
             'refunds_failed' => $this->step('settle_failures', fn () => $this->refunds?->settleFailures() ?? 0),
             'refund_lookups_failed' => $this->refundLookupsFailed(),
             'operator_alerts' => $this->step('operator_alerts', fn () => $this->mails?->alertOperator($limit) ?? 0),
@@ -165,6 +166,18 @@ final class Ticker
 
         if ($count > 0) {
             $this->logger?->warning("aFinaSubscriptions: {$count} consent confirmation(s) not delivered yet; see afsub_consents.announce_error.");
+        }
+
+        return $count;
+    }
+
+    /** Provider cancels the resume step skipped because they threw; each is asked again on the next tick. */
+    private function cancelResumesFailed(): int
+    {
+        $count = $this->refunds?->resumeFailures() ?? 0;
+
+        if ($count > 0) {
+            $this->logger?->warning("aFinaSubscriptions: {$count} provider cancel(s) could not be resumed; they are asked again on the next tick.");
         }
 
         return $count;
