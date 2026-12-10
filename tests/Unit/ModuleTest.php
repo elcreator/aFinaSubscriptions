@@ -212,3 +212,18 @@ it('boots: registers the module views, the consent listener and the MCP tools', 
         ->and($registry->toolsFor('content'))->toHaveCount(3)
         ->and($this->app['view']->exists('aFinaSubscriptions::manager.page'))->toBeTrue();
 });
+
+it('pages the subscriber list with links that replace the current page', function () {
+    $uuid = afsubActive();
+    $row = (array) afsubRow($uuid);
+    unset($row['id']);
+    foreach (range(1, 2 * Elcreator\aFinaSubscriptions\Admin\Reads::PAGE_SIZE) as $n) {
+        DB::table('afsub_subscriptions')->insert(['uuid' => 'copy-' . $n, 'subscription_ref' => 'sub_copy_' . $n, 'intent_key' => 'copy-' . $n] + $row);
+    }
+    afsubAs(AFSUB_MEMBERSHIP_MANAGER);
+
+    $page = afsubGet(['tab' => 'subscribers', 'status' => 'active', 'page' => '2'])->getContent();
+
+    expect($page)->toContain('status=active&amp;page=1&amp;tab=subscribers')->toContain('status=active&amp;page=3&amp;tab=subscribers')
+        ->not->toContain('page=2&amp;tab=subscribers');
+});

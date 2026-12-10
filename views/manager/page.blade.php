@@ -110,8 +110,8 @@
             </tbody>
         </table>
         <p class="as-muted">{{ $ui->t('ui_page', ['page' => $data['page'], 'pages' => $data['pages'], 'total' => $data['total']]) }}
-            @if($data['page'] > 1) <a href="{{ $ui->url($filters + ['tab' => 'subscribers', 'page' => $data['page'] - 1]) }}">←</a> @endif
-            @if($data['page'] < $data['pages']) <a href="{{ $ui->url($filters + ['tab' => 'subscribers', 'page' => $data['page'] + 1]) }}">→</a> @endif
+            @if($data['page'] > 1) <a href="{{ $ui->url(array_replace($filters, ['tab' => 'subscribers', 'page' => $data['page'] - 1])) }}">←</a> @endif
+            @if($data['page'] < $data['pages']) <a href="{{ $ui->url(array_replace($filters, ['tab' => 'subscribers', 'page' => $data['page'] + 1])) }}">→</a> @endif
         </p>
     @elseif($tab === 'member' && is_array($data))
         <h2>#{{ $data['user_id'] }} <span class="as-muted">{{ $data['email'] ?? '' }}</span> · {{ $data['plan_title'] ?? $data['plan'] }}
