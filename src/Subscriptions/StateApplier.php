@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFinaSubscriptions\History\History;
+use Elcreator\aFinaSubscriptions\Mail\Mails;
 use Elcreator\aFinaSubscriptions\Members\Members;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
@@ -44,6 +45,7 @@ final class StateApplier
         private Checkouts $checkouts,
         private Consents $consents,
         private History $history,
+        private Mails $mails,
     ) {
     }
 
@@ -397,7 +399,12 @@ final class StateApplier
             'granted_plan_code' => $this->granted($row->plan_code, $paidPlan), 'covered_until' => $covered]);
 
         if ($next->status !== $row->status) {
-            $this->history->record((int) $row->id, $at ?? $this->clock->now(), History::STATUS, (string) $row->status, (string) $next->status);
+            $entry = $this->history->record((int) $row->id, $at ?? $this->clock->now(), History::STATUS, (string) $row->status, (string) $next->status);
+
+            // The provider confirmed a cancel at the period end: confirm it to the member once, in this transaction.
+            if ($next->status === Status::CANCELED) {
+                $this->mails->queue((int) $row->id, Mails::CANCEL, 'h' . $entry);
+            }
         }
 
         return $next;

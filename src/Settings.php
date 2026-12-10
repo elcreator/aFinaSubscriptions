@@ -30,6 +30,9 @@ final readonly class Settings
         public int $checkoutTtlMinutes = 1440,
         public string $subscriptionMode = 'service',
         public int $retentionYears = 3, // LB-SK-CIVIL-101
+        public bool $mailsEnabled = true,
+        public array $dunningDays = [0, 3],
+        public string $accountUrl = '',
     ) {
     }
 
@@ -50,6 +53,10 @@ final readonly class Settings
         $method = (string) ($config['orders']['method_code'] ?? 'card');
         $version = trim((string) ($config['withdrawal']['text_version'] ?? '1'));
         $grantOn = $config['upgrade']['grant_on'] ?? 'paid';
+        $days = $config['mails']['dunning_days'] ?? [0, 3];
+        $days = is_array($days) ? array_values(array_unique(array_map('intval', array_filter($days, static fn ($d) => is_numeric($d) && $d >= 0 && $d <= 90)))) : [0, 3];
+        sort($days);
+        $account = trim((string) ($config['mails']['account_url'] ?? ''));
 
         return new self(
             enabled: (bool) ($config['enable'] ?? true),
@@ -71,6 +78,9 @@ final readonly class Settings
             // Anything but `content` keeps the service rules, which keep the consumer's right (LB-EU-COM-2021-GUIDANCE).
             subscriptionMode: ($config['withdrawal']['subscription_mode'] ?? 'service') === 'content' ? 'content' : 'service',
             retentionYears: $int($config['withdrawal']['retention_years'] ?? null, 3, 1, 10),
+            mailsEnabled: (bool) ($config['mails']['enabled'] ?? true),
+            dunningDays: $days,
+            accountUrl: preg_match('#^https?://#i', $account) ? substr($account, 0, 255) : '',
         );
     }
 

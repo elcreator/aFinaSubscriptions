@@ -9,6 +9,7 @@ use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Subscriptions\InvoiceAllocation;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
+use Elcreator\aFinaSubscriptions\Mail\Mails;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Subscriptions\StateApplier;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
@@ -44,6 +45,7 @@ final class Ticker
         private \Closure $invoices,
         private Consents $consents,
         private ?LoggerInterface $logger = null,
+        private ?Mails $mails = null,
     ) {
     }
 
@@ -61,6 +63,8 @@ final class Ticker
             'unannounced' => $this->unannounced(),
             // Consent evidence is kept for the limitation period after the subscription ended (LB-SK-CIVIL-101, LB-EU-GDPR-5-1-CE).
             'purged' => $this->consents->purge(Time::addYears($now, -$this->settings->retentionYears), $limit),
+            'mails_queued' => $this->mails?->schedule($limit) ?? 0,
+            'mailed' => $this->mails?->deliver(null, null, $limit) ?? 0,
         ];
     }
 

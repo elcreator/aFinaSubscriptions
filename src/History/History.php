@@ -18,10 +18,12 @@ final class History
     public const FAILED = 'failed';
     public const REVOKED = 'revoked';
 
-    public function record(int $subscriptionId, string $at, string $kind, ?string $from = null, ?string $to = null, ?string $actorId = null): void
+    /** @return int the id of the entry */
+    public function record(int $subscriptionId, string $at, string $kind, ?string $from = null, ?string $to = null, ?string $actorId = null): int
     {
         $now = Carbon::now();
-        DB::table(self::TABLE)->insert([
+
+        return (int) DB::table(self::TABLE)->insertGetId([
             'subscription_id' => $subscriptionId,
             'at' => $at,
             'kind' => $kind,

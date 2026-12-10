@@ -14,6 +14,11 @@ use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFinaSubscriptions\Console\TickCommand;
 use Elcreator\aFinaSubscriptions\Delivery\KernelEventsSubscriber;
 use Elcreator\aFinaSubscriptions\History\History;
+use Elcreator\aFinaSubscriptions\Mail\EvoMailer;
+use Elcreator\aFinaSubscriptions\Mail\EvoRecipients;
+use Elcreator\aFinaSubscriptions\Mail\Mailer;
+use Elcreator\aFinaSubscriptions\Mail\Mails;
+use Elcreator\aFinaSubscriptions\Mail\Recipients;
 use Elcreator\aFinaSubscriptions\Members\Members;
 use Elcreator\aFinaSubscriptions\Orders\PeriodOrders;
 use Elcreator\aFinaSubscriptions\Orders\PeriodRecords;
@@ -69,6 +74,18 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
         $this->app->singleton(Checkouts::class);
         $this->app->singleton(History::class);
 
+        if (!$this->app->bound(Mailer::class)) {
+            $this->app->singleton(Mailer::class, EvoMailer::class);
+        }
+
+        if (!$this->app->bound(Recipients::class)) {
+            $this->app->singleton(Recipients::class, EvoRecipients::class);
+        }
+
+        $this->app->singleton(Mails::class, static fn ($app) => new Mails($app->make(SubscriptionStore::class), $app->make(PlanCatalog::class),
+            $app->make(Consents::class), $app->make(Settings::class), $app->make(Clock::class), static fn () => $app->make(Mailer::class),
+            static fn () => $app->make(Recipients::class)));
+
         if (!$this->app->bound(PeriodOrders::class)) {
             $this->app->singleton(PeriodOrders::class, static fn ($app) => self::orders($app));
         }
@@ -79,7 +96,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
 
             return new StateApplier($app->make(PriceRefs::class), $app->make(SubscriptionStore::class), $app->make(Members::class),
                 $app->make(PeriodSettler::class), $app->make(Settings::class), $app->make(Clock::class), $app->make(PlanCatalog::class),
-                $app->make(Checkouts::class), $app->make(Consents::class), $app->make(History::class));
+                $app->make(Checkouts::class), $app->make(Consents::class), $app->make(History::class), $app->make(Mails::class));
         });
         $this->app->singleton(Subscriptions::class, static fn ($app) => new Subscriptions(
             $app->make(PlanCatalog::class),
@@ -118,6 +135,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             static fn () => $app->make(SubscriptionInvoices::class),
             $app->make(Consents::class),
             $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null,
+            $app->make(Mails::class),
         ));
 
         // Consumers go in when the registry appears, in every process: before the worker reads the minimisation policy.
@@ -139,6 +157,23 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
         if ($this->app->make(Settings::class)->enabled && class_exists(Schedules::class)) {
             Schedules::everyMinute($this->app, TickCommand::NAME);
         }
+
+        self::listenForConsents($this->app);
+    }
+
+    /**
+     * The package sends the consent confirmation itself: it listens to its own ConsentRecorded outbox event. In boot(),
+     * so the delivery worker announces it from a booted process; a listener that throws keeps it pending (R01).
+     */
+    public static function listenForConsents(Container $app): void
+    {
+        if (!$app->make(Settings::class)->mailsEnabled || !$app->bound('events')) {
+            return;
+        }
+
+        $app->make('events')->listen(Consents::RECORDED_EVENT, static function (array $confirmation) use ($app): void {
+            $app->make(Mails::class)->consentRecorded($confirmation);
+        });
     }
 
     /** The order writer: sCommerce when configured or available (PHP 8.4), else period records of this package. */
