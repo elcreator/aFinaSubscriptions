@@ -763,7 +763,7 @@ it('does not resume an interrupted cancel from the tick when a sibling refund ro
         ->and(Refunds::unrequestedCancels()->count())->toBe(0);
 });
 
-it('records a stale claimed cancel as an error, for the operator, when its connection cannot be loaded', function () {
+it('records a stale claimed cancel as unknown, for the operator, when its connection cannot be loaded', function () {
     $uuid = afsubClaimedCancel();
     DB::table('afsub_subscriptions')->where('uuid', $uuid)->update(['connection_id' => 'gone']);
     afsubAt('2027-01-10 12:20:00');
@@ -771,6 +771,35 @@ it('records a stale claimed cancel as an error, for the operator, when its conne
     afsubTickNow();
 
     expect(afsubCancelKeys())->toBe([])
-        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('error')
+        // Not error: the claimed send may have gone out, so a Retry keeps attempt 1 and its key.
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('unknown')
+        ->and(DB::table('afsub_refunds')->value('cancel_attempt'))->toBe(1)
         ->and(afsubCancelHealth())->toBe([0, 1]);
+});
+
+it('sends a stale claimed cancel again with its own key when the provider still bills (review r02b-b)', function () {
+    $uuid = afsubClaimedCancel();
+    afsubRemoteState($uuid, 'active', '2027-01-10T12:19:00.000Z');
+    afsubAt('2027-01-10 12:20:00');
+
+    afsubTickNow();
+
+    // One call, on attempt 1: the key afsub:refund_cancel:<uuid>:1 claimed before the stop, not a new one.
+    expect(afsubCancelKeys())->toHaveCount(1)
+        ->and(DB::table('afsub_refunds')->value('cancel_attempt'))->toBe(1)
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed');
+});
+
+it('keeps a claimed cancel open when a billing state arrives during its call, and a repeat sends nothing', function () {
+    $uuid = afsubClaimedCancel();
+    afsubAt('2027-01-10 12:05:00');
+    afsubWebhook('evt_sub_during', 'subscription.updated', afsubState($uuid, ['occurred_at' => '2027-01-10T12:04:00.000Z']));
+    afsubDeliver();
+    $during = DB::table('afsub_refunds')->value('provider_cancel');
+
+    afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid);
+
+    expect($during)->toBe('requested')
+        ->and(afsubCancelKeys())->toBe([])
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('requested');
 });

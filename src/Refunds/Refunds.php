@@ -303,8 +303,9 @@ final class Refunds
 
     /**
      * Asks the provider to stop billing now; access has already ended here. A confirmed cancel is not asked again. An
-     * open one (requested, pending) is looked up once: canceled confirms it, a billing state observed after the request
-     * fails it and asks again. An unknown one is asked again with the same key (the kernel never sends it twice), a
+     * open one (requested, pending) is looked up once: canceled confirms it, a billing state observed after a recorded
+     * pending answer fails it and asks again. A requested one has no answer recorded for its key yet, so billing never
+     * fails it: once stale it is sent again with the same key, and a throw then records unknown. An unknown one is asked again with the same key (the kernel never sends it twice), a
      * rejected or failed one with a new key. Subscription states delivered later settle open ones too (reconcileCancels).
      * Not asked when a sibling refund row of the subscription has a confirmed or open cancel: recorded not_needed.
      */
@@ -359,10 +360,13 @@ final class Refunds
             return $claimed ?? $this->cancelState($refund);
         }
 
+        // A failure of this call says nothing of the stale claim's own send, which may have reached the provider.
+        $resend = $refund->provider_cancel === 'requested';
+
         try {
             $answer = ($this->recurring)()->cancel($context ?? throw new \RuntimeException('No connection.'), (string) $row->subscription_ref, false, 'afsub:refund_cancel:' . $refund->uuid . ':' . $attempt);
         } catch (\Throwable) {
-            return $this->answered($refund, $attempt, 'error');
+            return $this->answered($refund, $attempt, $resend ? 'unknown' : 'error');
         }
 
         return $this->answered($refund, $attempt, match ($answer->status) {
@@ -510,8 +514,8 @@ final class Refunds
 
     /**
      * Follows the provider cancels of a subscription's refunds with a state of the provider subscription: canceled
-     * settles any unfinished one, active or past_due observed after the cancel was asked fails it (the member is still
-     * billed; the operator asks again with a new key).
+     * settles any unfinished one, active or past_due observed after the cancel was asked fails an answered one (the
+     * member is still billed; the operator asks again with a new key).
      */
     public static function reconcileCancels(int $subscriptionId, string $status, string $observedAt, ?int $refundId = null, bool $readNow = false): int
     {
@@ -520,7 +524,8 @@ final class Refunds
         return match ($status) {
             SubscriptionContract::CANCELED => $query->whereIn('provider_cancel', [...self::CANCEL_OPEN, ...self::CANCEL_FAILED])
                 ->update(['provider_cancel' => 'confirmed', 'updated_at' => Carbon::now()]),
-            SubscriptionContract::ACTIVE, SubscriptionContract::PAST_DUE => $query->whereIn('provider_cancel', [...self::CANCEL_OPEN, 'unknown', 'confirmed'])
+            // Not requested: no answer is recorded for its key, the call may still be on its way.
+            SubscriptionContract::ACTIVE, SubscriptionContract::PAST_DUE => $query->whereIn('provider_cancel', ['pending', 'unknown', 'confirmed'])
                 ->when(!$readNow, static fn ($q) => $q->whereNotNull('cancel_requested_at')->where('cancel_requested_at', '<', $observedAt))
                 ->update(['provider_cancel' => 'failed', 'updated_at' => Carbon::now()]),
             default => 0,
