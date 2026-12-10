@@ -162,3 +162,16 @@ it('retries a refund that failed after access ended through subscriptions.retry:
         ->and($missing)->toBeTrue()
         ->and($none)->toMatchArray(['refusal' => 'nothing_to_retry']);
 });
+
+it('asks a provider cancel never asked after a refund through subscriptions.retry, without a second refund', function () {
+    $uuid = afsubInterruptedRefund();
+    CallPermissions::$destructive = true;
+
+    [$error, $done] = afsubCall(RetryTool::class, ['subscription' => $uuid, 'period' => afsubPeriod('in_2')->uuid]);
+
+    expect($error)->toBeFalse()
+        ->and($done)->toMatchArray(['refund_status' => 'confirmed', 'provider_cancel' => 'confirmed'])
+        ->and(collect(afsubMock()->subscriptionCalls)->where('method', 'cancel')->count())->toBe(1)
+        ->and(afsubMock()->refunds)->toHaveCount(1)
+        ->and(Illuminate\Support\Facades\DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed');
+});

@@ -11,7 +11,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
 
 #[Name('subscriptions.retry')]
-#[Description('Destructive. Asks again, for one paid period, what a refund left undone after it ended access: a refund that failed (a new attempt for what is due less what was refunded of the payment since, so never a second refund), and the provider cancel when it failed or was never asked. A confirmed refund or cancel is not asked again; an open one only with the same key or one lookup. Needs the subscriptions_refund and afina_refund permissions and the mcp:destructive scope; refused otherwise.')]
+#[Description('Destructive. Asks again, for one paid period, what its refund left undone: a refund that failed or was refused (a new attempt for what is due less what was refunded of the payment since, so never a second refund), and the provider cancel when it failed or was never asked. A refund that goes through ends the member\'s access at once, like subscriptions.refund. A confirmed refund or cancel is not asked again; an open one only with the same key or one lookup. Needs the subscriptions_refund and afina_refund permissions and the mcp:destructive scope; refused otherwise.')]
 #[IsDestructive]
 class RetryTool extends DestructiveTool
 {

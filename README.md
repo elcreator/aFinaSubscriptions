@@ -179,7 +179,7 @@ Outcomes that come later are followed up:
 
 - A provider cancel answered `pending` (or not answered) is settled by the next subscription state: `canceled` confirms it; `active` or `past_due` observed after the request fails it. A repeat of the action reads the provider subscription once; there is no polling. Health counts pending (`cancel_pending`) and failed (`cancel_failed`) cancels.
 - A refund aFina reports as failed after it ended access leaves the member with neither access nor money: health counts it (`failed`) and the member page shows it.
-- If the process stops after a refund ended access but before the provider cancel was asked, health counts it (`cancel_unrequested`) and the member page shows it. The next tick asks that cancel once, with the refund's first cancel key; it never asks the refund again. A cancel answered rejected or failed then waits for a Retry; the tick does not ask it again.
+- If the process stops after a refund ended access but before the provider cancel was asked, health counts it (`cancel_unrequested`) and the member page shows it. The next tick asks that cancel once, with a key never sent before; it never asks the refund again. A cancel answered rejected or failed then waits for a Retry; the tick does not ask it again.
 - All three have a Retry button on the member page (both refund permissions), and the MCP tool `subscriptions.retry`. It asks again for that period only: a failed refund with a new key and the amount due less what was refunded of the payment since, a failed or unasked cancel with a new key. A confirmed refund or cancel is not asked again.
 - The operator gets one mail for each failed refund attempt (after access ended) and each failed cancel attempt, with a link to the member page (see Mails).
 - An answer is recorded only for the attempt (key) that asked, so a slow answer never overwrites a newer attempt.
@@ -196,7 +196,7 @@ The package mails members through the site's mail settings (`evo()->sendmail()`)
 | refund_failed (operator) | a refund failed after it ended access: the member has neither access nor money | refund attempt |
 | cancel_failed (operator) | the provider did not take a cancel after a refund (rejected, error, unknown, or still billing) | cancel attempt |
 
-The two operator mails go to `mails.operator_email`, else the site's sender address (`emailsender`), never to the member. They carry the subscription id, the failure code and a link to the member page (`mails.manager_url`, else the site's manager URL), and no personal data. One whose attempt was settled before it went out (a Retry went through) is skipped.
+The two operator mails go to `mails.operator_email`, else the site's sender address (`emailsender`), never to the member. They carry the subscription id, the failure code and a link to the member page (`mails.manager_url`; set it, because the tick runs from cron, where the site's own manager URL may name `localhost`), and no personal data. One whose attempt was settled before it went out (a Retry went through) is skipped.
 
 - A mail counts as sent only after the mailer returned. A failure keeps it pending, with the error code and a back-off.
 - A mail whose occasion passed before it went out (the member paid, the cancel was taken back) is skipped.
