@@ -202,6 +202,18 @@ it('warns when the provider did not take the cancel after a refund', function ()
         ->and($page)->toContain('did not take the cancel')->toContain('Provider cancel: rejected');
 });
 
+it('tells a pending provider cancel apart and shows it on the member page until it is confirmed', function () {
+    $uuid = afsubActive();
+    afsubAs(AFSUB_ADMIN);
+    afsubMock()->nextSubscriptionOutcome = Elcreator\aFina\Finance\Data\OutcomeStatus::PENDING;
+
+    $done = afsubPost('refund', ['subscription' => $uuid, 'reason' => 'Customer request']);
+    $page = afsubGet(['member' => $uuid])->getContent();
+
+    expect($done->headers->get('Location'))->toEndWith('&notice=cancel_pending')
+        ->and($page)->toContain('Provider cancel: pending')->toContain('has not confirmed the cancel yet');
+});
+
 it('boots: registers the module views, the consent listener and the MCP tools', function () {
     require_once dirname(__DIR__) . '/Support/McpStubs.php';
     $this->app->instance(EvolutionCMS\eMCP\Services\ToolRegistry::class, $registry = new EvolutionCMS\eMCP\Services\ToolRegistry());

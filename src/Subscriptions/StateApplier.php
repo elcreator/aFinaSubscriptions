@@ -11,6 +11,7 @@ use Elcreator\aFinaSubscriptions\Members\Members;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
+use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\Settings;
 use Elcreator\aFinaSubscriptions\State\StateMachine;
 use Elcreator\aFinaSubscriptions\State\Status;
@@ -110,6 +111,7 @@ final class StateApplier
             ]);
 
             $receipt = ['applied' => $revision];
+            Refunds::reconcileCancels((int) $row->id, $status, $observedAt);
 
             if ($previousPlan !== null && $plan !== null && $previousPlan !== $plan->code) {
                 $this->history->record((int) $row->id, $observedAt, History::PLAN, (string) $previousPlan, $plan->code);

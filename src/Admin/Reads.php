@@ -135,7 +135,12 @@ final class Reads
                 'refunds' => array_map(static fn ($r) => ['status' => $r->status, 'amount_minor' => $r->amountMinor, 'currency' => $r->currency,
                     'origin' => $r->origin, 'at' => $r->createdAt?->format('Y-m-d\TH:i:s.v\Z'), 'error' => $r->errorCode], $kernel),
                 'package_refund' => $mine === null ? null : ['kind' => $mine->kind, 'status' => $this->packageRefunds->current($mine), 'amount_minor' => (int) $mine->amount_minor,
-                    'reason' => $mine->reason, 'actor' => $mine->actor_id, 'withdrawn_at' => $mine->withdrawn_at, 'provider_cancel' => $mine->provider_cancel],
+                    'reason' => $mine->reason, 'actor' => $mine->actor_id, 'withdrawn_at' => $mine->withdrawn_at, 'provider_cancel' => $mine->provider_cancel,
+                    'cancel' => match (true) {
+                        in_array($mine->provider_cancel, Refunds::CANCEL_OPEN, true) => 'pending',
+                        in_array($mine->provider_cancel, Refunds::CANCEL_FAILED, true) => 'failed',
+                        default => null,
+                    }],
             ];
         }
 
@@ -196,10 +201,10 @@ final class Reads
     }
 
     /**
-     * Package refunds not settled yet, as the kernel sees them now, and those whose provider cancel did not go through:
-     * the member has no access but may still be billed.
+     * Package refunds not settled yet, as the kernel sees them now, and those whose provider cancel is not confirmed
+     * yet (cancel_pending) or did not go through (cancel_failed): the member has no access but may still be billed.
      *
-     * @return array{count: int, cancel_failed: int}
+     * @return array{count: int, cancel_pending: int, cancel_failed: int}
      */
     private function openRefunds(): array
     {
@@ -211,7 +216,8 @@ final class Reads
             }
         });
 
-        return ['count' => $open, 'cancel_failed' => DB::table(Refunds::TABLE)->whereIn('provider_cancel', ['rejected', 'error', 'unknown'])->count()];
+        return ['count' => $open, 'cancel_pending' => DB::table(Refunds::TABLE)->whereIn('provider_cancel', Refunds::CANCEL_OPEN)->count(),
+            'cancel_failed' => DB::table(Refunds::TABLE)->whereIn('provider_cancel', Refunds::CANCEL_FAILED)->count()];
     }
 
     /** @return array<string, mixed> */

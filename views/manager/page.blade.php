@@ -44,7 +44,7 @@
     </nav>
 
     @if($notice)
-        <div class="as-alert {{ $notice === 'cancel_failed' ? 'as-error' : 'as-ok' }}" role="status">{{ $ui->t('ui_notice_' . $notice) }}</div>
+        <div class="as-alert {{ in_array($notice, ['cancel_failed', 'cancel_pending'], true) ? 'as-error' : 'as-ok' }}" role="status">{{ $ui->t('ui_notice_' . $notice) }}</div>
     @endif
     @if($failure)
         <div class="as-alert as-error" role="alert">{{ $ui->failure($failure) }}</div>
@@ -146,7 +146,9 @@
                             {{ $ui->money($refund['amount_minor'], $refund['currency']) }} {{ $refund['status'] }} ({{ $refund['origin'] }})<br>
                         @endforeach
                         @if($period['package_refund'])<span class="as-muted">{{ $period['package_refund']['reason'] }} · {{ $period['package_refund']['actor'] }}
-                            · {{ $ui->t('ui_provider_cancel') }}: {{ $period['package_refund']['provider_cancel'] ?? '—' }}</span>@endif
+                            · {{ $ui->t('ui_provider_cancel') }}: {{ $period['package_refund']['provider_cancel'] ?? '—' }}</span>
+                            @if($period['package_refund']['cancel'])<div class="as-alert as-error" role="status">{{ $ui->t('ui_cancel_' . $period['package_refund']['cancel']) }}</div>@endif
+                        @endif
                     </td>
                 </tr>
             @empty

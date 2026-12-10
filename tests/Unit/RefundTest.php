@@ -1,6 +1,8 @@
 <?php
 
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
+use Elcreator\aFina\Finance\Data\SubscriptionState;
+use Elcreator\aFinaSubscriptions\Admin\Reads;
 use Elcreator\aFinaSubscriptions\Events\AllowanceContract;
 use Elcreator\aFinaSubscriptions\Events\MembershipContract;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
@@ -361,4 +363,118 @@ it('does not move a settled refund back to pending on a slow answer of the same 
 
     expect($receipt->status)->toBe('confirmed')
         ->and(DB::table('afsub_refunds')->value('status'))->toBe('confirmed');
+});
+
+function afsubCancelHealth(): array
+{
+    $open = Container::getInstance()->make(Reads::class)->health()['open_refunds'];
+
+    return [$open['cancel_pending'], $open['cancel_failed']];
+}
+
+function afsubCancelKeys(): array
+{
+    return collect(afsubMock()->subscriptionCalls)->where('method', 'cancel')->pluck('request.idempotency_key')->values()->all();
+}
+
+/** The provider subscription as a later read shows it. */
+function afsubRemoteState(string $uuid, string $status, string $observedAt): void
+{
+    afsubMock()->subscriptions['sub_1'] = new SubscriptionState('sub_1', $status, $observedAt, 'prod_silver', 'price_silver_m', AFSUB_PERIOD_END,
+        '2027-02-06T09:59:00.000Z', false, null, null, 'cus_1', $uuid);
+}
+
+it('settles a pending provider cancel when the canceled state arrives, and shows it as pending until then', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubAt('2027-01-10 12:00:00');
+    afsubMock()->nextSubscriptionOutcome = OutcomeStatus::PENDING;
+
+    $receipt = afsubRefunds()->endNow($uuid, 'Ended');
+    $pending = afsubCancelHealth();
+    $page = Container::getInstance()->make(Reads::class)->member($uuid)['paid_periods'][1]['package_refund'];
+
+    afsubWebhook('evt_sub_c', 'subscription.updated', afsubState($uuid, ['status' => 'canceled', 'occurred_at' => '2027-01-10T12:00:05.000Z']));
+    afsubDeliver();
+
+    expect($receipt->providerCancel)->toBe('pending')
+        ->and($pending)->toBe([1, 0])
+        ->and($page)->toMatchArray(['provider_cancel' => 'pending', 'cancel' => 'pending'])
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed')
+        ->and(afsubCancelHealth())->toBe([0, 0]);
+});
+
+it('fails a pending provider cancel when the subscription still bills after the request, and asks again with a new key', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubAt('2027-01-10 12:00:00');
+    afsubMock()->nextSubscriptionOutcome = OutcomeStatus::PENDING;
+    afsubRefunds()->endNow($uuid, 'Ended');
+
+    // A change observed before the request says nothing about the cancel (the kernel publishes changes only).
+    afsubWebhook('evt_sub_old', 'subscription.updated', afsubState($uuid, ['period_start' => AFSUB_PERIOD_END, 'period_end' => '2027-02-06T09:59:00.000Z',
+        'cancel_at_period_end' => true, 'occurred_at' => '2027-01-10T11:59:00.000Z']));
+    afsubDeliver();
+    $before = [(bool) afsubRow($uuid)->cancel_at_period_end, DB::table('afsub_refunds')->value('provider_cancel')];
+
+    // The provider renewed it: still billing after the cancel was asked.
+    afsubAt('2027-02-06 10:00:00');
+    afsubWebhook('evt_sub_new', 'subscription.updated', afsubState($uuid, ['period_start' => '2027-02-06T09:59:00.000Z', 'period_end' => '2027-03-06T09:59:00.000Z',
+        'occurred_at' => '2027-02-06T09:59:10.000Z']));
+    afsubDeliver();
+    $failed = DB::table('afsub_refunds')->value('provider_cancel');
+    $health = afsubCancelHealth();
+    $page = Container::getInstance()->make(Reads::class)->member($uuid)['paid_periods'][1]['package_refund'];
+
+    afsubMock()->nextSubscriptionOutcome = OutcomeStatus::CONFIRMED;
+    $retried = afsubRefunds()->endNow($uuid, 'Again');
+    $keys = afsubCancelKeys();
+
+    expect($before)->toBe([true, 'pending'])
+        ->and($failed)->toBe('failed')
+        ->and($health)->toBe([0, 1])
+        ->and($page['cancel'])->toBe('failed')
+        ->and($retried->providerCancel)->toBe('confirmed')
+        ->and($keys)->toHaveCount(2)
+        ->and($keys[1])->not->toBe($keys[0])
+        ->and(DB::table('afsub_refunds')->value('cancel_attempt'))->toBe(2)
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+});
+
+it('looks a pending provider cancel up once on a repeat: canceled confirms it, still billing after the request asks again', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubAt('2027-01-10 12:00:00');
+    afsubMock()->nextSubscriptionOutcome = OutcomeStatus::PENDING;
+    afsubRefunds()->endNow($uuid, 'Ended');
+
+    // The simulated provider applied the cancel already: the lookup confirms it and nothing is sent again.
+    $confirmed = afsubRefunds()->endNow($uuid, 'Again')->providerCancel;
+    $calls = count(afsubCancelKeys());
+
+    DB::table('afsub_refunds')->update(['provider_cancel' => 'pending']);
+    afsubRemoteState($uuid, 'active', '2027-01-10T12:01:00.000Z');
+    afsubMock()->nextSubscriptionOutcome = OutcomeStatus::CONFIRMED;
+    $retried = afsubRefunds()->endNow($uuid, 'Once more')->providerCancel;
+
+    expect($confirmed)->toBe('confirmed')
+        ->and($calls)->toBe(1)
+        ->and($retried)->toBe('confirmed')
+        ->and(afsubCancelKeys())->toHaveCount(2)
+        ->and(afsubCancelKeys()[1])->not->toBe(afsubCancelKeys()[0]);
+});
+
+it('keeps a provider cancel settled by a state applied during the call when the slower answer says pending', function () {
+    $uuid = afsubRenewed();
+    $row = afsubRow($uuid);
+    $period = afsubPeriod('in_2');
+    DB::table('afsub_refunds')->insert(['uuid' => 'cccccccc-0000-4000-8000-000000000001', 'subscription_id' => $row->id, 'period_id' => $period->id,
+        'kind' => 'end_now', 'payment_id' => $period->payment_id, 'amount_minor' => 690, 'currency' => 'EUR', 'idempotency_key' => 'k1', 'reason' => 'r',
+        'actor_id' => 'manager:1', 'status' => 'confirmed', 'provider_cancel' => 'requested', 'cancel_attempt' => 1, 'cancel_requested_at' => '2027-01-10T12:00:00.000Z']);
+
+    Refunds::reconcileCancels((int) $row->id, 'canceled', '2027-01-10T12:00:01.000Z');
+    $answer = (new ReflectionMethod(Refunds::class, 'answered'))->invoke(afsubRefunds(), DB::table('afsub_refunds')->first(), 1, 'pending');
+
+    expect($answer)->toBe('confirmed')
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed');
 });

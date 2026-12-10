@@ -23,7 +23,7 @@ use Symfony\Component\HttpFoundation\Response;
 final class ModuleController
 {
     public const TABS = ['plans', 'subscribers'];
-    public const NOTICES = ['refunded', 'withdrawn', 'cancel_failed'];
+    public const NOTICES = ['refunded', 'withdrawn', 'cancel_failed', 'cancel_pending'];
 
     public function index(Request $request): Response
     {
@@ -57,8 +57,12 @@ final class ModuleController
             return $this->page($request, ['member' => $id], $e->refusal . ($e->providerCode === null ? '' : ':' . $e->providerCode), 422);
         }
 
-        // Access ended, but the provider did not take the cancel: the member may still be billed; a repeat asks again.
-        $notice = in_array($receipt->providerCancel, Refunds::CANCEL_DONE, true) ? $notice : 'cancel_failed';
+        // Access ended, but the provider did not take the cancel (yet): the member may still be billed; a repeat asks again.
+        $notice = match (true) {
+            in_array($receipt->providerCancel, Refunds::CANCEL_DONE, true) => $notice,
+            in_array($receipt->providerCancel, Refunds::CANCEL_OPEN, true) => 'cancel_pending',
+            default => 'cancel_failed',
+        };
 
         return new RedirectResponse(self::moduleUrl($request) . '?' . http_build_query(['member' => $id, 'notice' => $notice]), 303, ['Cache-Control' => 'no-store']);
     }
