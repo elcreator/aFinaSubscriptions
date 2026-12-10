@@ -334,3 +334,31 @@ it('still cancels a known provider subscription whose status has not arrived yet
         ->and(collect(afsubMock()->subscriptionCalls)->where('method', 'cancel')->count())->toBe(1)
         ->and(afsubMock()->subscriptions['sub_1']->status)->toBe('canceled');
 });
+
+it('keeps a newer attempt when a slow answer of the previous key arrives, and ends no access for it', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    $key = 'afsub:refund:' . afsubPeriod('in_2')->uuid;
+    // While the provider answers key 1, a newer attempt renews the row with key 2 and records its own failure.
+    afsubMock()->beforeRefundAnswer = static function () use ($key) {
+        DB::table('afsub_refunds')->update(['attempt' => 2, 'idempotency_key' => $key . ':2', 'status' => 'failed', 'refund_id' => null]);
+    };
+
+    expect(afsubRefusal(fn () => afsubRefunds()->endNow($uuid, 'Slow')))->toBe('refund_superseded')
+        ->and(DB::table('afsub_refunds')->first())->toMatchObject(['idempotency_key' => $key . ':2', 'status' => 'failed', 'refund_id' => null])
+        ->and(afsubRow($uuid)->revoked_at)->toBeNull();
+});
+
+it('does not move a settled refund back to pending on a slow answer of the same key', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubMock()->nextRefund = OutcomeStatus::PENDING;
+    afsubMock()->beforeRefundAnswer = static function () {
+        DB::table('afsub_refunds')->update(['status' => 'confirmed']);
+    };
+
+    $receipt = afsubRefunds()->endNow($uuid, 'Slow');
+
+    expect($receipt->status)->toBe('confirmed')
+        ->and(DB::table('afsub_refunds')->value('status'))->toBe('confirmed');
+});

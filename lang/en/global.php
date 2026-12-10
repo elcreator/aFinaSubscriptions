@@ -37,6 +37,7 @@ return [
     'refused_refund_refused' => 'aFina refused the refund; nothing was sent.',
     'refused_refund_failed' => 'The payment provider refused the refund. Access was kept.',
     'refused_refund_already_recorded' => 'This period has a refund of another kind already; nothing more was refunded.',
+    'refused_refund_superseded' => 'Another attempt at this refund started meanwhile; reload the page to see its result.',
 
     // Manager permissions and the module.
     'permissions_group' => 'Subscriptions',

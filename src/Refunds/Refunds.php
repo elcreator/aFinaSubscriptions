@@ -57,6 +57,9 @@ final class Refunds
     /** Nothing left to return: earlier refunds of the payment took it. */
     public const COVERED = 'covered';
 
+    /** Kernel refund statuses that do not change any more. */
+    public const SETTLED = [RefundStatus::CONFIRMED, RefundStatus::FAILED];
+
     /** Provider cancel answers that need no further call. */
     public const CANCEL_DONE = ['confirmed', 'pending', 'not_needed'];
 
@@ -210,15 +213,25 @@ final class Refunds
             $outcome = ($this->refunder)()->refund(new RefundInstruction((string) $refund->payment_id, new Money((int) $refund->amount_minor, (string) $refund->currency),
                 (string) $refund->idempotency_key, (string) $refund->actor_id, (string) $refund->reason, null, (string) $period->environment));
         } catch (RefundRefusedException $e) {
-            DB::table(self::TABLE)->where('id', $refund->id)->update(['status' => self::REFUSED, 'error_code' => substr($e->reason, 0, 64), 'updated_at' => Carbon::now()]);
+            DB::table(self::TABLE)->where('id', $refund->id)->where('idempotency_key', $refund->idempotency_key)->whereNotIn('status', self::SETTLED)
+                ->update(['status' => self::REFUSED, 'error_code' => substr($e->reason, 0, 64), 'updated_at' => Carbon::now()]);
 
             throw new SubscriptionRefused('refund_refused', $e->reason);
         }
 
-        DB::table(self::TABLE)->where('id', $refund->id)->update(['status' => $outcome->status, 'refund_id' => $outcome->refundId,
-            'error_code' => $outcome->errorCode === null ? null : substr($outcome->errorCode, 0, 64), 'updated_at' => Carbon::now()]);
+        // Only the attempt this answer belongs to, and never back from a settled status: a slow answer is older news.
+        DB::table(self::TABLE)->where('id', $refund->id)->where('idempotency_key', $refund->idempotency_key)
+            ->when(!in_array($outcome->status, self::SETTLED, true), static fn ($q) => $q->whereNotIn('status', self::SETTLED))
+            ->update(['status' => $outcome->status, 'refund_id' => $outcome->refundId,
+                'error_code' => $outcome->errorCode === null ? null : substr($outcome->errorCode, 0, 64), 'updated_at' => Carbon::now()]);
+        $row = DB::table(self::TABLE)->where('id', $refund->id)->first();
 
-        return DB::table(self::TABLE)->where('id', $refund->id)->first();
+        // A newer attempt took the row meanwhile: its own call reports it; this one must not end access on its behalf.
+        if ($row->idempotency_key !== $refund->idempotency_key || in_array($row->status, [self::INTENT, self::REFUSED], true)) {
+            throw new SubscriptionRefused('refund_superseded');
+        }
+
+        return $row;
     }
 
     /** What was refunded of the period's payment already: refunds that did not fail, aFina's and the provider's own. */
