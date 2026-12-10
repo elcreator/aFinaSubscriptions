@@ -111,6 +111,20 @@ it('sends only the latest due dunning day after missed ticks, and none after the
         ->and($this->mailer->sent)->toBe([]);
 });
 
+it('sends only the latest dunning mail when an outage spans two due days', function () {
+    afsubPastDue();
+    $this->mailer->fail = true;
+    afsubTick();
+    afsubAt('2027-01-09 10:00:00');
+    afsubTick();
+    $this->mailer->fail = false;
+    afsubAt('2027-01-09 12:00:00');
+    afsubTick();
+
+    expect(afsubMails('dunning'))->toBe([['2027-01-06T09:59:00.000Z#0', 'skipped'], ['2027-01-06T09:59:00.000Z#3', 'sent']])
+        ->and($this->mailer->sent)->toHaveCount(1);
+});
+
 it('sends day 0 once when the failed attempt is reported after the past-due state, with an earlier time', function () {
     $uuid = afsubActive();
     afsubAt('2027-01-06 10:00:00');

@@ -18,7 +18,8 @@ use Illuminate\Support\Facades\DB;
  * Mails to members (afsub_mails), each once per subscription, kind and occasion (`ref`):
  *
  * - `dunning`: a renewal failed. One per configured day of `mails.dunning_days` (0 and 3 by default), counted from the
- *   start of the failure series; ref `<series start>#<day>`. After missed ticks only the latest due day goes out.
+ *   start of the failure series; ref `<series start>#<day>`. After missed ticks or a mailer outage only the latest due day
+ *   goes out.
  * - `cancel`: a cancel at the period end was confirmed by the provider; ref `h<history id>` of that change, so a
  *   cancel after a resume is confirmed again.
  * - `consent`: the confirmation of the withdrawal consent on a durable medium (LB-SK-CONSUMER-17-12-B), sent when R01's
@@ -202,8 +203,8 @@ final class Mails
     }
 
     /**
-     * The subject and body, or null when the occasion passed: the member paid, the cancel was taken back, or the
-     * consent evidence is gone.
+     * The subject and body, or null when the occasion passed: the member paid, a later dunning mail is due, the cancel
+     * was taken back, or the consent evidence is gone.
      *
      * @return array{0: string, 1: string}|null
      */
@@ -220,7 +221,9 @@ final class Mails
 
         switch ($mail->kind) {
             case self::DUNNING:
-                if (!in_array($row->status, Status::DUNNING, true)) {
+                // A later dunning mail supersedes this one, also when both were held back by a mailer outage.
+                if (!in_array($row->status, Status::DUNNING, true)
+                    || DB::table(self::TABLE)->where('subscription_id', $mail->subscription_id)->where('kind', self::DUNNING)->where('id', '>', $mail->id)->exists()) {
                     return null;
                 }
 

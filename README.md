@@ -181,7 +181,7 @@ The package mails members through the site's mail settings (`evo()->sendmail()`)
 
 | mail | when | once per |
 |---|---|---|
-| dunning | a renewal failed: on each day of `mails.dunning_days` (0 and 3) from the first failed attempt, while the subscription is past due or in grace; after missed ticks only the latest due day | failure series and day |
+| dunning | a renewal failed: on each day of `mails.dunning_days` (0 and 3) from the first failed attempt, while the subscription is past due or in grace; after missed ticks or a mailer outage only the latest due day | failure series and day |
 | cancel | the provider confirmed a cancel at the period end | cancellation (a cancel after a resume is confirmed again) |
 | consent | the confirmation of the withdrawal consent on a durable medium (LB-SK-CONSUMER-17-12-B) | subscription |
 
