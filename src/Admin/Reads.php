@@ -178,8 +178,10 @@ final class Reads
         $pastDue = $base()->whereIn('status', Status::DUNNING)->orderBy('grace_until')->limit(self::PAGE_SIZE)->get();
         $expiring = $base()->where(static function ($q) use ($now, $until) {
             $q->where(static fn ($c) => $c->where('status', Status::CANCELED)->whereNotNull('current_period_end')->where('current_period_end', '>', $now)
-                ->where('current_period_end', '<=', $until));
-        })->orderBy('current_period_end')->limit(self::PAGE_SIZE)->get();
+                ->where('current_period_end', '<=', $until))
+                ->orWhere(static fn ($c) => $c->where('status', Status::GRACE)->whereNotNull('grace_until')->where('grace_until', '>', $now)
+                    ->where('grace_until', '<=', $until));
+        })->orderByRaw('case when status = ? then grace_until else current_period_end end', [Status::GRACE])->orderBy('id')->limit(self::PAGE_SIZE)->get();
 
         return [
             'at' => $now,
@@ -203,9 +205,11 @@ final class Reads
     {
         $open = 0;
 
-        foreach (DB::table(Refunds::TABLE)->whereIn('status', [Refunds::INTENT, 'requested', 'pending', 'unknown'])->orderBy('id')->limit(self::PAGE_SIZE)->get() as $refund) {
-            $open += in_array($this->packageRefunds->current($refund), ['confirmed', 'failed'], true) ? 0 : 1;
-        }
+        DB::table(Refunds::TABLE)->whereIn('status', [Refunds::INTENT, 'requested', 'pending', 'unknown'])->chunkById(self::PAGE_SIZE, function ($refunds) use (&$open) {
+            foreach ($refunds as $refund) {
+                $open += in_array($this->packageRefunds->current($refund), ['confirmed', 'failed'], true) ? 0 : 1;
+            }
+        });
 
         return ['count' => $open, 'cancel_failed' => DB::table(Refunds::TABLE)->whereIn('provider_cancel', ['rejected', 'error', 'unknown'])->count()];
     }

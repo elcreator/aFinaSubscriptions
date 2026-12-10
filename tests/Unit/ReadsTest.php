@@ -107,3 +107,31 @@ it('reports past-due and expiring subscriptions and what waits for an operator',
         ->and($later['expiring'])->toBe([])
         ->and($health)->toHaveKeys(['unannounced_consents', 'failing_mails', 'open_refunds']);
 });
+
+it('lists a subscription in grace as expiring at its grace end, ordered with the canceled ones', function () {
+    $canceled = afsubActive();
+    afsubSubscriptions()->cancel($canceled, true, 'u');
+    afsubDeliver();
+    $copy = (array) afsubRow($canceled);
+    unset($copy['id']);
+    Illuminate\Support\Facades\DB::table('afsub_subscriptions')->insert(array_merge($copy, ['uuid' => 'aaaaaaaa-0000-4000-8000-000000000001',
+        'subscription_ref' => 'sub_grace', 'intent_key' => 'grace', 'status' => 'grace', 'grace_until' => '2027-01-03T10:00:00.000Z']));
+    Illuminate\Support\Facades\DB::table('afsub_subscriptions')->insert(array_merge($copy, ['uuid' => 'aaaaaaaa-0000-4000-8000-000000000002',
+        'subscription_ref' => 'sub_grace_later', 'intent_key' => 'grace_later', 'status' => 'grace', 'grace_until' => '2027-02-03T10:00:00.000Z']));
+    afsubAt('2027-01-01 10:00:00');
+
+    $expiring = afsubReads()->health()['expiring'];
+
+    expect(array_column($expiring, 'id'))->toBe(['aaaaaaaa-0000-4000-8000-000000000001', $canceled])
+        ->and($expiring[0])->toMatchArray(['status' => 'grace', 'access_until' => '2027-01-03T10:00:00.000Z']);
+});
+
+it('counts every open refund, not only the first page', function () {
+    foreach (range(1, 66) as $i) {
+        Illuminate\Support\Facades\DB::table('afsub_refunds')->insert(['uuid' => sprintf('bbbbbbbb-0000-4000-8000-%012d', $i), 'subscription_id' => 1,
+            'period_id' => $i, 'kind' => 'end_now', 'payment_id' => 'p' . $i, 'amount_minor' => 1, 'currency' => 'EUR', 'idempotency_key' => 'k' . $i,
+            'reason' => 'r', 'actor_id' => 'manager:1', 'status' => $i % 6 === 0 ? 'confirmed' : 'intent']);
+    }
+
+    expect(afsubReads()->health()['open_refunds']['count'])->toBe(55);
+});
