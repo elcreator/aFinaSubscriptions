@@ -44,8 +44,8 @@ use Illuminate\Support\Str;
  * Access ends once the kernel holds the refund (requested, pending, unknown or confirmed). The provider is then asked
  * to cancel now: an explicit manager action, never the package's own decision.
  * A refund the kernel reports failed after it ended access, and a cancel that did not go through, are asked again by
- * retry() for that period only. A cancel never asked because the process stopped after access ended is asked once by
- * the tick (resumeCancels()).
+ * retry() for that period only. A cancel never asked because the process stopped after access ended, or claimed but
+ * stopped before its answer, is asked by the tick (resumeCancels()).
  */
 final class Refunds
 {
@@ -72,6 +72,9 @@ final class Refunds
     public const CANCEL_FAILED = ['rejected', 'error', 'unknown', 'failed'];
     /** Refund statuses after which run() ends access: the kernel holds the refund, or nothing was left to return. */
     public const HELD = [RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN, RefundStatus::CONFIRMED, self::COVERED];
+
+    /** After how long a claimed cancel without an answer counts as interrupted: well past the kernel's operation lease. */
+    public const CANCEL_STALE_MINUTES = 15;
 
     /** How far a declared withdrawal time may lie ahead of the clock. */
     public const SKEW_MINUTES = 5;
@@ -334,7 +337,8 @@ final class Refunds
 
             $refund = DB::table(self::TABLE)->where('id', $refund->id)->first();
 
-            if ($refund->provider_cancel !== 'failed') {
+            // A stale claim the read did not settle is sent again below with the same key: the kernel never sends it twice.
+            if ($refund->provider_cancel !== 'failed' && !$this->stale($refund)) {
                 return (string) $refund->provider_cancel;
             }
         }
@@ -360,6 +364,13 @@ final class Refunds
         });
     }
 
+    /** Whether the cancel was claimed long enough ago that its call must have stopped before an answer was recorded. */
+    private function stale(object $refund): bool
+    {
+        return $refund->provider_cancel === 'requested' && $refund->cancel_requested_at !== null
+            && strcmp((string) $refund->cancel_requested_at, Time::addMinutes($this->clock->now(), -self::CANCEL_STALE_MINUTES)) < 0;
+    }
+
     /**
      * Refunds that ended access but whose provider cancel was never asked: the process stopped in between. Access
      * ended once ended_access_at is set, or once the subscription is revoked while the refund was held (a stop right
@@ -382,9 +393,9 @@ final class Refunds
     }
 
     /**
-     * From the tick: asks the provider cancel of a refund that ended access before the process stopped, once. Only
-     * cancel(), never the refund: no money moves here. A cancel answered rejected or failed leaves this list and waits
-     * for a manager's Retry.
+     * From the tick: asks the provider cancel of a refund that ended access before the process stopped, once, and
+     * recovers a claimed cancel whose call stopped before its answer (stale). Only cancel(), never the refund: no money
+     * moves here. A cancel answered rejected or failed leaves this list and waits for a manager's Retry.
      *
      * @return int cancels asked or settled
      */
@@ -405,6 +416,19 @@ final class Refunds
 
             $this->cancel($row, $refund, Ticker::ACTOR);
             $count++;
+        }
+
+        // Each recovery claims the attempt again (a new cancel_requested_at), so it leaves this list for another stale period.
+        $stale = DB::table(self::TABLE)->where('provider_cancel', 'requested')
+            ->where('cancel_requested_at', '<', Time::addMinutes($this->clock->now(), -self::CANCEL_STALE_MINUTES))->orderBy('id')->limit($limit)->get();
+
+        foreach ($stale as $refund) {
+            $row = $this->store->find((int) $refund->subscription_id);
+
+            if ($row !== null) {
+                $this->cancel($row, $refund, Ticker::ACTOR);
+                $count++;
+            }
         }
 
         return $count;
