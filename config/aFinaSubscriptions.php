@@ -97,6 +97,11 @@ return [
         'account_url' => '',
     ],
 
+    // The Subscriptions module in the manager (Plans, Subscribers, member history, refunds).
+    'manager' => [
+        'enabled' => true,
+    ],
+
     // Tools for AI agents through eMCP, when it is installed: subscriptions.health, subscriptions.member and the
     // destructive subscriptions.refund (needs the mcp:destructive scope).
     'mcp' => [

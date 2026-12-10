@@ -53,6 +53,8 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
     /** Translation namespace and the config key under `cms.settings`. */
     public const NAME = 'aFinaSubscriptions';
     public const VERSION = '0.1.0';
+    /** Font Awesome 5 icon of the module menu entry. */
+    public const MODULE_ICON = 'fa fa-id-card';
 
     public function register(): void
     {
@@ -167,6 +169,12 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
     {
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
+        $this->loadViewsFrom(dirname(__DIR__) . '/views', self::NAME);
+
+        // The module under Modules: registerRoutingModule() refuses outside the backend and adds the mgr middleware and the module ACL.
+        if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.manager.enabled', true) && method_exists($this->app, 'registerRoutingModule')) {
+            $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', self::MODULE_ICON);
+        }
         $this->commands([TickCommand::class]);
 
         if ($this->app->make(Settings::class)->enabled && class_exists(Schedules::class)) {
