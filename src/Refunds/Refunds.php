@@ -411,8 +411,8 @@ final class Refunds
     }
 
     /**
-     * From the tick: records refunds the kernel reports failed after they ended access, so each failure is seen once
-     * (health, operator mail) whether or not a manager opens the member page.
+     * From the tick: records refunds the kernel reports settled after they ended access, so each failure is seen once
+     * (health, operator mail) whether or not a manager opens the member page, and confirmed ones are not asked again.
      *
      * @return int refunds found failed
      */
@@ -426,10 +426,13 @@ final class Refunds
         foreach ($open as $refund) {
             $record = $this->record($refund);
 
-            if ($record?->status === RefundStatus::FAILED) {
-                $count += DB::table(self::TABLE)->where('id', $refund->id)->where('idempotency_key', $refund->idempotency_key)->where('status', $refund->status)
-                    ->update(['status' => RefundStatus::FAILED, 'error_code' => $record->errorCode === null ? null : substr((string) $record->errorCode, 0, 64),
+            // Confirmed ones are recorded too, so settled rows leave this scan; only failures are counted.
+            if (in_array($record?->status, self::SETTLED, true)) {
+                $failed = $record->status === RefundStatus::FAILED;
+                $updated = DB::table(self::TABLE)->where('id', $refund->id)->where('idempotency_key', $refund->idempotency_key)->where('status', $refund->status)
+                    ->update(['status' => $record->status, 'error_code' => !$failed || $record->errorCode === null ? null : substr((string) $record->errorCode, 0, 64),
                         'updated_at' => Carbon::now()]);
+                $count += $failed ? $updated : 0;
             }
         }
 

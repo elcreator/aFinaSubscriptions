@@ -645,3 +645,23 @@ it('records a refund the kernel failed after it ended access from the tick, with
         ->and(DB::table('afsub_refunds')->value('status'))->toBe('failed')
         ->and(afsubMock()->refunds)->toHaveCount(1);
 });
+
+it('records a refund the kernel confirmed later from the tick, so it leaves the scan, and counts no failure', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubAt('2027-01-10 12:00:00');
+    afsubMock()->nextRefund = OutcomeStatus::PENDING;
+    afsubRefunds()->endNow($uuid, 'Ended');
+    $request = afsubMock()->refunds[0];
+    $period = afsubPeriod('in_2');
+    afsubAt('2027-01-10 12:31:00');
+    afsubWebhook('evt_rf_ok', 'refund.succeeded', ['payment_id' => 'pi_in_2', 'payment_ref' => $period->payment_id, 'capture_id' => 'ch_in_2',
+        'amount_minor' => $request['money']['amount_minor'], 'currency' => 'EUR', 'method' => 'card', 'occurred_at' => '2027-01-10T12:30:00.000Z',
+        'refund_id' => 're_mock_' . substr(hash('sha256', $request['idempotency_key']), 0, 16)]);
+
+    $tick = afsubTickNow();
+
+    expect($tick['refunds_failed'])->toBe(0)
+        ->and(DB::table('afsub_refunds')->value('status'))->toBe('confirmed')
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+});
