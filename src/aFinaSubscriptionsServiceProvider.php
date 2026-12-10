@@ -3,6 +3,7 @@
 namespace Elcreator\aFinaSubscriptions;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFinaSubscriptions\Admin\Reads;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
@@ -124,6 +125,20 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             static fn () => $app->make(RefundQueries::class),
             static fn () => $app->make(RecurringPayments::class),
             static fn () => $app->make(ConnectionRepository::class),
+        ));
+        $this->app->singleton(Reads::class, static fn ($app) => new Reads(
+            $app->make(PlanCatalog::class),
+            $app->make(PriceRefs::class),
+            $app->make(SubscriptionStore::class),
+            $app->make(History::class),
+            $app->make(Mails::class),
+            $app->make(Refunds::class),
+            $app->make(Consents::class),
+            $app->make(WithdrawalWindow::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+            static fn () => $app->make(RefundQueries::class),
+            static fn () => $app->make(Recipients::class),
         ));
         $this->app->singleton(Ticker::class, static fn ($app) => new Ticker(
             $app->make(StateApplier::class),
