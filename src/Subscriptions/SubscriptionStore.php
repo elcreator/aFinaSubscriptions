@@ -114,6 +114,7 @@ final class SubscriptionStore
             $row->past_due_since,
             $row->grace_until,
             $paidThrough,
+            $row->revoked_at ?? null,
         );
     }
 }

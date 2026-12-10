@@ -6,11 +6,14 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Finance\Refunds\RefundQueries;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFinaSubscriptions\Console\TickCommand;
 use Elcreator\aFinaSubscriptions\Delivery\KernelEventsSubscriber;
+use Elcreator\aFinaSubscriptions\History\History;
 use Elcreator\aFinaSubscriptions\Members\Members;
 use Elcreator\aFinaSubscriptions\Orders\PeriodOrders;
 use Elcreator\aFinaSubscriptions\Orders\PeriodRecords;
@@ -18,7 +21,9 @@ use Elcreator\aFinaSubscriptions\Orders\UnavailablePeriodOrders;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
+use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\SCommerce\SCommercePeriodOrders;
+use Elcreator\aFinaSubscriptions\Security\Gate;
 use Elcreator\aFinaSubscriptions\Subscriptions\Checkouts;
 use Elcreator\aFinaSubscriptions\Subscriptions\StateApplier;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
@@ -62,6 +67,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
         $this->app->singleton(WithdrawalWindow::class);
         $this->app->singleton(Members::class);
         $this->app->singleton(Checkouts::class);
+        $this->app->singleton(History::class);
 
         if (!$this->app->bound(PeriodOrders::class)) {
             $this->app->singleton(PeriodOrders::class, static fn ($app) => self::orders($app));
@@ -73,7 +79,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
 
             return new StateApplier($app->make(PriceRefs::class), $app->make(SubscriptionStore::class), $app->make(Members::class),
                 $app->make(PeriodSettler::class), $app->make(Settings::class), $app->make(Clock::class), $app->make(PlanCatalog::class),
-                $app->make(Checkouts::class), $app->make(Consents::class));
+                $app->make(Checkouts::class), $app->make(Consents::class), $app->make(History::class));
         });
         $this->app->singleton(Subscriptions::class, static fn ($app) => new Subscriptions(
             $app->make(PlanCatalog::class),
@@ -86,6 +92,21 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             static fn () => $app->make(ConnectionRepository::class),
             $app->make(Members::class),
             $app->make(Checkouts::class),
+        ));
+        if (!$this->app->bound(Gate::class)) {
+            $this->app->singleton(Gate::class, static fn () => new Gate());
+        }
+
+        $this->app->singleton(Refunds::class, static fn ($app) => new Refunds(
+            $app->make(SubscriptionStore::class),
+            $app->make(StateApplier::class),
+            $app->make(WithdrawalWindow::class),
+            $app->make(Gate::class),
+            $app->make(Clock::class),
+            static fn () => $app->make(PaymentRefunder::class),
+            static fn () => $app->make(RefundQueries::class),
+            static fn () => $app->make(RecurringPayments::class),
+            static fn () => $app->make(ConnectionRepository::class),
         ));
         $this->app->singleton(Ticker::class, static fn ($app) => new Ticker(
             $app->make(StateApplier::class),

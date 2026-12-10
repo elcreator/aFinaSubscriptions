@@ -29,6 +29,13 @@ return [
     'refused_not_cancelable' => 'This subscription cannot be canceled now.',
     'refused_not_canceled' => 'This subscription is not canceled.',
     'refused_provider_rejected' => 'The payment provider refused the change.',
+    'refused_reason_required' => 'Give a reason for the refund.',
+    'refused_nothing_to_refund' => 'This subscription has no paid period to refund.',
+    'refused_withdrawal_closed' => 'The withdrawal period is over, or the contract was not concluded at that time.',
+    'refused_withdrawal_waived' => 'This subscription was bought with the waiver of the right of withdrawal.',
+    'refused_invalid_withdrawal_time' => 'Enter when the customer withdrew, not later than now.',
+    'refused_refund_refused' => 'aFina refused the refund; nothing was sent.',
+    'refused_refund_failed' => 'The payment provider refused the refund. Access was kept.',
 
     'remedy_minimisation' => 'Remove the minimisation policy configured for this consumer id, or allow every member of SubscriptionContract::MINIMISATION, then redeliver.',
     'remedy_config' => 'Fix the levels and plans in the aFinaSubscriptions config (every problem is in the error), then redeliver.',

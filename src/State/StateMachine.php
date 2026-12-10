@@ -22,6 +22,7 @@ use Elcreator\aFinaSubscriptions\Support\Time;
  * | past_due  | paid, grace_until passed                      | ended at grace_until            |
  * | canceled  | paid, was past due, before grace_until        | grace, until grace_until        |
  * | canceled  | otherwise                                     | ended when the provider ended it |
+ * | any       | revoked by a refund or a withdrawal           | ended when revoked              |
  *
  * Anything unknown (an unknown provider status, past due without a paid period, a missing grace window) gives
  * no access. A provider that reports a subscription active does not by itself pay for it: access lasts as long
@@ -32,6 +33,11 @@ final class StateMachine
     public static function derive(Facts $facts, string $now): Derived
     {
         $ended = static fn (?string $at) => new Derived(Status::ENDED, null, $at ?? $facts->canceledAt ?? $facts->observedAt);
+
+        // A refund or a withdrawal ended access: no later provider state gives it back.
+        if ($facts->revokedAt !== null) {
+            return $ended($facts->revokedAt);
+        }
 
         switch ($facts->providerStatus) {
             case SubscriptionContract::ACTIVE:

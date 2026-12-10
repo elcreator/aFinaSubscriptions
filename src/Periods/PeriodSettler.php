@@ -264,7 +264,8 @@ final class PeriodSettler
     {
         $reasons = $this->settings->allowancesOnUpdate ? ['create', 'cycle', 'update'] : ['create', 'cycle'];
 
-        if ($plan->allowances === [] || !in_array($period->billing_reason, $reasons, true)
+        // Access was ended by a refund or a withdrawal: a payment arriving later grants nothing.
+        if (($subscription->revoked_at ?? null) !== null || $plan->allowances === [] || !in_array($period->billing_reason, $reasons, true)
             || $period->period_start === null || $period->period_end === null || strcmp((string) $period->period_end, (string) $period->period_start) <= 0) {
             return [];
         }

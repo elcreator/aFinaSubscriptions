@@ -5,6 +5,7 @@ namespace Elcreator\aFinaSubscriptions\Subscriptions;
 use Carbon\Carbon;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
+use Elcreator\aFinaSubscriptions\History\History;
 use Elcreator\aFinaSubscriptions\Members\Members;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
@@ -42,6 +43,7 @@ final class StateApplier
         private PlanCatalog $plans,
         private Checkouts $checkouts,
         private Consents $consents,
+        private History $history,
     ) {
     }
 
@@ -81,6 +83,7 @@ final class StateApplier
             $pendingPlan = $pending === null ? null : $this->prices->planFor((string) $pending['price_ref'], $connectionId, $environment);
             [$pastDueSince, $graceUntil, $failing] = $this->grace($row, $status, (string) $p['observed_at']);
             $linking = $row->subscription_ref === null;
+            $previousPlan = $row->plan_code;
 
             $row = $this->store->update($row, [
                 'subscription_ref' => $ref,
@@ -106,6 +109,10 @@ final class StateApplier
 
             $receipt = ['applied' => $revision];
 
+            if ($previousPlan !== null && $plan !== null && $previousPlan !== $plan->code) {
+                $this->history->record((int) $row->id, $observedAt, History::PLAN, (string) $previousPlan, $plan->code);
+            }
+
             if ($linking) {
                 $this->checkouts->release((int) $row->id);
 
@@ -115,7 +122,7 @@ final class StateApplier
                 }
             }
 
-            $row = $this->rederive($row);
+            $row = $this->rederive($row, $observedAt);
             $this->members->sync($member, (string) $p['observed_at'], $row, $event->event_id);
 
             return $receipt + ['status' => $row->status];
@@ -158,7 +165,7 @@ final class StateApplier
             }
 
             [$row, $receipt] = $this->periods->settle($period, $row);
-            $row = $this->rederive($row);
+            $row = $this->rederive($row, (string) $p['paid_at']);
             $this->members->sync($member, (string) $p['paid_at'], $row, $event->event_id);
 
             return $receipt + ['status' => $row->status];
@@ -202,7 +209,8 @@ final class StateApplier
                 return ['skipped' => 'paid_since'];
             }
 
-            $row = $this->rederive($this->failed($row, $failedAt));
+            $this->history->record((int) $row->id, $failedAt, History::FAILED);
+            $row = $this->rederive($this->failed($row, $failedAt), $failedAt);
             $this->members->sync($member, $failedAt, $row, $event->event_id);
 
             return ['failing_since' => $row->failing_since, 'status' => $row->status];
@@ -272,13 +280,41 @@ final class StateApplier
             }
 
             $before = $row->status;
-            $row = $this->rederive($row);
+            $row = $this->rederive($row, (string) $deadline);
 
             if ($row->status === $before) {
                 return null;
             }
 
             $this->members->sync($member, (string) $deadline, $row, 'deadline:' . $row->uuid);
+
+            return $row;
+        }, 3);
+    }
+
+    /**
+     * Ends access at once after a refund or a withdrawal: the subscription is ended from $at on, whatever the provider
+     * reports later, and the member's level is recomputed. A second call keeps the first time and reason.
+     *
+     * @param string $reason refunded or withdrawn
+     * @return object the row as written
+     */
+    public function revoke(int $id, string $at, string $reason, string $actorId): object
+    {
+        $row = $this->store->find($id) ?? throw new ConcurrentChange("Subscription {$id} is gone.");
+
+        return DB::transaction(function () use ($row, $at, $reason, $actorId) {
+            $member = $this->members->lock((string) $row->environment, (string) $row->local_user_id);
+            $row = $this->store->lock((int) $row->id);
+
+            if ($row->revoked_at !== null) {
+                return $row;
+            }
+
+            $row = $this->store->update($row, ['revoked_at' => $at, 'revoke_reason' => $reason]);
+            $this->history->record((int) $row->id, $at, History::REVOKED, null, $reason, $actorId);
+            $row = $this->rederive($row, $at);
+            $this->members->sync($member, $at, $row, 'revoke:' . $row->uuid);
 
             return $row;
         }, 3);
@@ -306,7 +342,7 @@ final class StateApplier
             }
 
             if ($count > 0) {
-                $row = $this->rederive($row);
+                $row = $this->rederive($row, (string) $paidAt);
                 $this->members->sync($member, (string) $paidAt, $row, 'settle:' . $row->uuid);
             }
 
@@ -348,7 +384,8 @@ final class StateApplier
         $this->consents->announce($subscriptionId);
     }
 
-    private function rederive(object $row): object
+    /** @param string|null $at the provider time of the fact that changed it, for the history; default: now */
+    private function rederive(object $row, ?string $at = null): object
     {
         [$paid, $covered, $refused, $paidPlan] = $this->periods->coverage($row);
         // A renewal not seen yet may still be paid: wait for it; one that arrived and was not accepted pays for nothing.
@@ -356,8 +393,14 @@ final class StateApplier
         $derived = StateMachine::derive(SubscriptionStore::facts($row, $paid, $through), $this->clock->now());
         $endedAt = $derived->status === Status::ENDED ? ($row->status === Status::ENDED && $row->ended_at !== null ? $row->ended_at : $derived->endedAt) : null;
 
-        return $this->store->update($row, ['status' => $derived->status, 'deadline_at' => $derived->deadline, 'ended_at' => $endedAt,
+        $next = $this->store->update($row, ['status' => $derived->status, 'deadline_at' => $derived->deadline, 'ended_at' => $endedAt,
             'granted_plan_code' => $this->granted($row->plan_code, $paidPlan), 'covered_until' => $covered]);
+
+        if ($next->status !== $row->status) {
+            $this->history->record((int) $row->id, $at ?? $this->clock->now(), History::STATUS, (string) $row->status, (string) $next->status);
+        }
+
+        return $next;
     }
 
     /**

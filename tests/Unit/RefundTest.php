@@ -1,0 +1,257 @@
+<?php
+
+use Elcreator\aFina\Finance\Data\OutcomeStatus;
+use Elcreator\aFinaSubscriptions\Events\AllowanceContract;
+use Elcreator\aFinaSubscriptions\Events\MembershipContract;
+use Elcreator\aFinaSubscriptions\Refunds\Refunds;
+use Elcreator\aFinaSubscriptions\Security\Forbidden;
+use Illuminate\Container\Container;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    $this->app = afsubBoot();
+});
+
+function afsubRefunds(): Refunds
+{
+    return Container::getInstance()->make(Refunds::class);
+}
+
+/** Signs in manager 1 with the given permissions (the kernel's PaymentRefunder reads the same session). */
+function afsubManager(array $permissions = ['subscriptions_view', 'subscriptions_refund', 'afina_refund']): void
+{
+    AfsubTestCore::$loginUserId = 1;
+    AfsubTestCore::$permissions = $permissions;
+}
+
+/** An active subscription of user 42 with a renewal (in_2) paid only by webhook. */
+function afsubRenewed(): string
+{
+    $uuid = afsubActive();
+    afsubAt('2027-01-06 10:00:00');
+    afsubWebhook('evt_sub_2', 'subscription.updated', afsubState($uuid, ['period_start' => AFSUB_PERIOD_END, 'period_end' => '2027-02-06T09:59:00.000Z',
+        'occurred_at' => '2027-01-06T09:59:10.000Z']));
+    afsubWebhook('evt_in_2', 'invoice.paid', afsubInvoice('in_2', $uuid, ['billing_reason' => 'cycle', 'period_start' => AFSUB_PERIOD_END,
+        'period_end' => '2027-02-06T09:59:00.000Z', 'occurred_at' => '2027-01-06T09:59:20.000Z']));
+    afsubDeliver();
+    afsubMock()->subscriptions['sub_1'] = new Elcreator\aFina\Finance\Data\SubscriptionState('sub_1', 'active', '2027-01-06T09:59:10.000Z', 'prod_silver',
+        'price_silver_m', AFSUB_PERIOD_END, '2027-02-06T09:59:00.000Z', false, null, null, 'cus_1', $uuid);
+
+    return $uuid;
+}
+
+function afsubPeriod(string $invoice): object
+{
+    return DB::table('afsub_periods')->where('invoice_ref', $invoice)->first();
+}
+
+/** A refund made in the provider's dashboard, reported by webhook only. */
+function afsubDashboardRefund(string $invoice, int $amount, string $refundId = 're_dash_1'): void
+{
+    $period = afsubPeriod($invoice);
+    afsubWebhook('evt_' . $refundId, 'refund.succeeded', ['payment_id' => 'pi_' . $invoice, 'payment_ref' => $period->payment_id, 'capture_id' => 'ch_' . $invoice,
+        'amount_minor' => $amount, 'currency' => 'EUR', 'method' => 'card', 'occurred_at' => '2027-01-06T09:59:50.000Z', 'refund_id' => $refundId]);
+}
+
+it('refunds the last period, paid by webhook only, through the kernel and ends access at once', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubAt('2027-01-10 12:00:00');
+
+    $receipt = afsubRefunds()->endNow($uuid, 'Charged by mistake');
+    $row = afsubRow($uuid);
+    $refund = DB::table('afsub_refunds')->first();
+    $level = afsubEvents(MembershipContract::TYPE);
+
+    expect($receipt->toArray())->toMatchArray(['kind' => 'end_now', 'period_id' => afsubPeriod('in_2')->uuid, 'refund_status' => 'confirmed',
+        'amount_minor' => 690, 'currency' => 'EUR', 'access_ended' => true, 'provider_cancel' => 'confirmed'])
+        ->and(afsubMock()->refunds)->toHaveCount(1)
+        ->and(afsubMock()->refunds[0]['money']['amount_minor'])->toBe(690)
+        ->and(afsubMock()->refunds[0]['remote_payment_id'])->toBe('pi_in_2')
+        ->and($refund->idempotency_key)->toBe('afsub:refund:' . afsubPeriod('in_2')->uuid . ':1')
+        ->and($refund->reason)->toBe('Charged by mistake')
+        ->and($refund->actor_id)->toBe('manager:1')
+        ->and($row->status)->toBe('ended')
+        ->and($row->revoked_at)->toBe('2027-01-10T12:00:00.000Z')
+        ->and($row->revoke_reason)->toBe('refunded')
+        ->and(afsubMember()->level)->toBeNull()
+        ->and(end($level)->payload)->toMatchArray(['previous_level' => 'silver', 'reason' => 'ended'])->not->toHaveKey('level')
+        ->and(afsubEvents('PaymentRefunded'))->toHaveCount(1)
+        ->and(collect(afsubMock()->subscriptionCalls)->where('method', 'cancel')->count())->toBe(1)
+        ->and(afsubMock()->subscriptions['sub_1']->status)->toBe('canceled')
+        // Only the last period is refunded: the first keeps its money.
+        ->and(DB::table('afsub_refunds')->count())->toBe(1);
+});
+
+it('never refunds twice: a second click returns the same refund and calls nobody again', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+
+    $first = afsubRefunds()->endNow($uuid, 'Charged by mistake');
+    $second = afsubRefunds()->endNow($uuid, 'Clicked again');
+
+    expect($second->refundId)->toBe($first->refundId)
+        ->and(afsubMock()->refunds)->toHaveCount(1)
+        ->and(collect(afsubMock()->subscriptionCalls)->where('method', 'cancel')->count())->toBe(1)
+        ->and(DB::table('afsub_refunds')->value('reason'))->toBe('Charged by mistake');
+});
+
+it('returns only what a refund made in the provider dashboard left, and sends nothing when it took everything', function () {
+    $uuid = afsubRenewed();
+    afsubDashboardRefund('in_2', 200);
+    afsubManager();
+
+    $partial = afsubRefunds()->endNow($uuid, 'Rest of the period');
+
+    expect($partial->amountMinor)->toBe(490)
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+
+    $this->app = afsubBoot();
+    $other = afsubRenewed();
+    afsubDashboardRefund('in_2', 690, 're_dash_all');
+    afsubManager();
+
+    $covered = afsubRefunds()->endNow($other, 'Refunded in Stripe already');
+
+    expect($covered->status)->toBe('covered')
+        ->and($covered->amountMinor)->toBe(0)
+        ->and(afsubMock()->refunds)->toBe([])
+        ->and(afsubRow($other)->status)->toBe('ended');
+});
+
+it('refuses without the package refund permission, and changes nothing when the kernel refuses', function () {
+    $uuid = afsubRenewed();
+    afsubManager(['subscriptions_view']);
+
+    expect(afsubCaught(fn () => afsubRefunds()->endNow($uuid, 'x')))->toBeInstanceOf(Forbidden::class);
+
+    afsubManager(['subscriptions_view', 'subscriptions_refund']);
+
+    expect(afsubRefusal(fn () => afsubRefunds()->endNow($uuid, 'No kernel key')))->toBe('refund_refused')
+        ->and(afsubCaught(fn () => afsubRefunds()->endNow($uuid, 'No kernel key'))->providerCode)->toBe('permission_denied')
+        ->and(afsubRow($uuid)->status)->toBe('active')
+        ->and(afsubRow($uuid)->revoked_at)->toBeNull()
+        ->and(DB::table('afsub_refunds')->value('status'))->toBe('refused')
+        ->and(afsubMock()->refunds)->toBe([]);
+
+    afsubManager();
+    $receipt = afsubRefunds()->endNow($uuid, 'Now with the key');
+
+    expect($receipt->status)->toBe('confirmed')
+        ->and(DB::table('afsub_refunds')->value('attempt'))->toBe(1);
+});
+
+it('keeps access when the provider rejects the refund, and retries with a new key', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubMock()->nextRefund = OutcomeStatus::REJECTED;
+
+    expect(afsubRefusal(fn () => afsubRefunds()->endNow($uuid, 'Try')))->toBe('refund_failed')
+        ->and(afsubRow($uuid)->status)->toBe('active')
+        ->and(afsubMember()->level)->toBe('silver');
+
+    afsubMock()->nextRefund = OutcomeStatus::CONFIRMED;
+    $receipt = afsubRefunds()->endNow($uuid, 'Try again');
+
+    expect($receipt->status)->toBe('confirmed')
+        ->and(DB::table('afsub_refunds')->value('idempotency_key'))->toEndWith(':2')
+        ->and(afsubMock()->refunds)->toHaveCount(2)
+        ->and(afsubRow($uuid)->status)->toBe('ended');
+});
+
+it('ends access while the refund is unknown, and asks again with the same key and amount', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubMock()->nextRefund = OutcomeStatus::UNKNOWN;
+
+    $first = afsubRefunds()->endNow($uuid, 'Timeout');
+    $key = DB::table('afsub_refunds')->value('idempotency_key');
+    afsubMock()->nextRefund = OutcomeStatus::CONFIRMED;
+    afsubRefunds()->endNow($uuid, 'Again');
+
+    expect($first->status)->toBe('unknown')
+        ->and($first->revoked)->toBeTrue()
+        ->and(DB::table('afsub_refunds')->value('idempotency_key'))->toBe($key)
+        ->and(DB::table('afsub_refunds')->value('amount_minor'))->toBe(690)
+        // The provider got the request once: the kernel never dispatches one key twice.
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+});
+
+it('asks for a reason and refuses a subscription with nothing paid', function () {
+    afsubManager();
+    $open = afsubCheckout();
+
+    expect(afsubRefusal(fn () => afsubRefunds()->endNow($open, '  ')))->toBe('reason_required')
+        ->and(afsubRefusal(fn () => afsubRefunds()->endNow($open, 'x')))->toBe('nothing_to_refund')
+        ->and(afsubRefusal(fn () => afsubRefunds()->endNow('00000000-0000-0000-0000-000000000000', 'x')))->toBe('not_found');
+});
+
+it('grants nothing for a payment that arrives after access was ended', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubMock()->subscriptions = []; // the provider refuses the cancel: billing goes on
+    $receipt = afsubRefunds()->endNow($uuid, 'Ended');
+    $allowances = count(afsubEvents(AllowanceContract::TYPE));
+    $levels = count(afsubEvents(MembershipContract::TYPE));
+
+    afsubAt('2027-02-06 10:00:00');
+    afsubWebhook('evt_sub_3', 'subscription.updated', afsubState($uuid, ['period_start' => '2027-02-06T09:59:00.000Z', 'period_end' => '2027-03-06T09:59:00.000Z',
+        'occurred_at' => '2027-02-06T09:59:10.000Z']));
+    afsubWebhook('evt_in_3', 'invoice.paid', afsubInvoice('in_3', $uuid, ['billing_reason' => 'cycle', 'period_start' => '2027-02-06T09:59:00.000Z',
+        'period_end' => '2027-03-06T09:59:00.000Z', 'occurred_at' => '2027-02-06T09:59:20.000Z']));
+    afsubDeliver();
+
+    expect($receipt->providerCancel)->toBe('rejected')
+        ->and(afsubPeriod('in_3')->status)->toBe('allocated')
+        ->and(afsubRow($uuid)->status)->toBe('ended')
+        ->and(afsubMember()->level)->toBeNull()
+        ->and(afsubEvents(AllowanceContract::TYPE))->toHaveCount($allowances)
+        ->and(afsubEvents(MembershipContract::TYPE))->toHaveCount($levels);
+});
+
+it('refunds the pro-rata rest of the first period on a withdrawal in the window and ends access', function () {
+    $uuid = afsubActive();
+    afsubManager();
+    afsubAt('2026-12-09 10:00:00');
+    $due = Container::getInstance()->make(Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow::class)->proRata($uuid, '2026-12-08T09:59:00.000Z');
+
+    $receipt = afsubRefunds()->withdraw($uuid, '2026-12-08T09:59:00.000Z', 'Withdrawal by e-mail');
+    $refund = DB::table('afsub_refunds')->first();
+
+    expect($due['refund_minor'])->toBeGreaterThan(0)->toBeLessThan(690)
+        ->and($receipt->kind)->toBe('withdrawal')
+        ->and($receipt->amountMinor)->toBe($due['refund_minor'])
+        ->and($refund->withdrawn_at)->toBe('2026-12-08T09:59:00.000Z')
+        ->and($refund->period_id)->toBe(afsubPeriod('in_1')->id)
+        ->and(afsubRow($uuid)->revoke_reason)->toBe('withdrawn')
+        ->and(afsubRow($uuid)->status)->toBe('ended');
+});
+
+it('refuses a withdrawal outside the window, in the future or under the content waiver', function () {
+    $uuid = afsubActive();
+    afsubManager();
+    afsubAt('2026-12-25 10:00:00');
+
+    expect(afsubRefusal(fn () => afsubRefunds()->withdraw($uuid, '2026-12-24T09:59:00.000Z', 'Late')))->toBe('withdrawal_closed')
+        ->and(afsubRefusal(fn () => afsubRefunds()->withdraw($uuid, '2026-12-26T09:59:00.000Z', 'Future')))->toBe('invalid_withdrawal_time')
+        ->and(afsubRefusal(fn () => afsubRefunds()->withdraw($uuid, 'yesterday', 'Bad')))->toBe('invalid_withdrawal_time')
+        ->and(afsubMock()->refunds)->toBe([]);
+
+    $this->app = afsubBoot(['withdrawal' => ['subscription_mode' => 'content', 'period_days' => 14, 'text_version' => '2026-12']]);
+    $content = afsubActive();
+    afsubManager();
+    afsubAt('2026-12-08 10:00:00');
+
+    expect(afsubRefusal(fn () => afsubRefunds()->withdraw($content, '2026-12-07T09:59:00.000Z', 'Waived')))->toBe('withdrawal_waived');
+});
+
+it('does not refund a period twice when a withdrawal follows a refund of the same period', function () {
+    $uuid = afsubActive();
+    afsubManager();
+    afsubAt('2026-12-08 10:00:00');
+    afsubRefunds()->endNow($uuid, 'Refund');
+    $again = afsubRefunds()->withdraw($uuid, '2026-12-08T09:00:00.000Z', 'Withdrawal');
+
+    expect($again->kind)->toBe('end_now')
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+});
