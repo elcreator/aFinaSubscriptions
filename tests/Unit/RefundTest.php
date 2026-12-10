@@ -307,3 +307,16 @@ it('subtracts earlier refunds of the payment from the withdrawal entitlement', f
         ->and(afsubMock()->refunds)->toBe([])
         ->and(afsubRow($other)->status)->toBe('ended');
 });
+
+it('still cancels a known provider subscription whose status has not arrived yet', function () {
+    $uuid = afsubRenewed();
+    // The invoice-paid event came before any subscription-state event: the reference is known, its status is not.
+    DB::table('afsub_subscriptions')->where('uuid', $uuid)->update(['provider_status' => null]);
+    afsubManager();
+
+    $receipt = afsubRefunds()->endNow($uuid, 'Charged by mistake');
+
+    expect($receipt->providerCancel)->toBe('confirmed')
+        ->and(collect(afsubMock()->subscriptionCalls)->where('method', 'cancel')->count())->toBe(1)
+        ->and(afsubMock()->subscriptions['sub_1']->status)->toBe('canceled');
+});

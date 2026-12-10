@@ -241,7 +241,8 @@ final class Refunds
             return (string) $refund->provider_cancel;
         }
 
-        if ($row->subscription_ref === null || $row->provider_status === null || $row->provider_status === SubscriptionContract::CANCELED) {
+        // An unknown status (invoice paid before any state event) still bills until told otherwise: only canceled skips.
+        if ($row->subscription_ref === null || $row->provider_status === SubscriptionContract::CANCELED) {
             return $this->cancelled($refund, 'not_needed', (int) $refund->cancel_attempt);
         }
 
