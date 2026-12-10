@@ -87,6 +87,28 @@ return [
         'method_code' => 'card',
     ],
 
+    // Mails to members, sent by the package through the site's mail settings (evo()->sendmail), each once.
+    'mails' => [
+        'enabled' => true,
+        // Days after the first failed renewal attempt on which the member is told to pay; after missed ticks only
+        // the latest due day goes out. [] sends none.
+        'dunning_days' => [0, 3],
+        // The member's account page, linked from the mails (absolute URL); empty for none.
+        'account_url' => '',
+    ],
+
+    // The Subscriptions module in the manager (Plans, Subscribers, member history, refunds).
+    'manager' => [
+        'enabled' => true,
+    ],
+
+    // Tools for AI agents through eMCP, when it is installed: subscriptions.health, subscriptions.member and the
+    // destructive subscriptions.refund (needs the mcp:destructive scope).
+    'mcp' => [
+        'enabled' => true,
+        'server' => 'content',
+    ],
+
     'reconcile' => [
         // A scheduled price change still pending this long after its time is read back from the provider.
         'pending_after_minutes' => 60,

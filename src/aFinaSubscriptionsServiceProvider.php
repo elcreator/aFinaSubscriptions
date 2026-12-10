@@ -3,14 +3,23 @@
 namespace Elcreator\aFinaSubscriptions;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFinaSubscriptions\Admin\Reads;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Finance\Refunds\RefundQueries;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFinaSubscriptions\Console\TickCommand;
 use Elcreator\aFinaSubscriptions\Delivery\KernelEventsSubscriber;
+use Elcreator\aFinaSubscriptions\History\History;
+use Elcreator\aFinaSubscriptions\Mail\EvoMailer;
+use Elcreator\aFinaSubscriptions\Mail\EvoRecipients;
+use Elcreator\aFinaSubscriptions\Mail\Mailer;
+use Elcreator\aFinaSubscriptions\Mail\Mails;
+use Elcreator\aFinaSubscriptions\Mail\Recipients;
 use Elcreator\aFinaSubscriptions\Members\Members;
 use Elcreator\aFinaSubscriptions\Orders\PeriodOrders;
 use Elcreator\aFinaSubscriptions\Orders\PeriodRecords;
@@ -18,7 +27,9 @@ use Elcreator\aFinaSubscriptions\Orders\UnavailablePeriodOrders;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
+use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\SCommerce\SCommercePeriodOrders;
+use Elcreator\aFinaSubscriptions\Security\Gate;
 use Elcreator\aFinaSubscriptions\Subscriptions\Checkouts;
 use Elcreator\aFinaSubscriptions\Subscriptions\StateApplier;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
@@ -42,6 +53,8 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
     /** Translation namespace and the config key under `cms.settings`. */
     public const NAME = 'aFinaSubscriptions';
     public const VERSION = '0.1.0';
+    /** Font Awesome 5 icon of the module menu entry. */
+    public const MODULE_ICON = 'fa fa-id-card';
 
     public function register(): void
     {
@@ -62,6 +75,19 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
         $this->app->singleton(WithdrawalWindow::class);
         $this->app->singleton(Members::class);
         $this->app->singleton(Checkouts::class);
+        $this->app->singleton(History::class);
+
+        if (!$this->app->bound(Mailer::class)) {
+            $this->app->singleton(Mailer::class, EvoMailer::class);
+        }
+
+        if (!$this->app->bound(Recipients::class)) {
+            $this->app->singleton(Recipients::class, EvoRecipients::class);
+        }
+
+        $this->app->singleton(Mails::class, static fn ($app) => new Mails($app->make(SubscriptionStore::class), $app->make(PlanCatalog::class),
+            $app->make(Consents::class), $app->make(Settings::class), $app->make(Clock::class), static fn () => $app->make(Mailer::class),
+            static fn () => $app->make(Recipients::class)));
 
         if (!$this->app->bound(PeriodOrders::class)) {
             $this->app->singleton(PeriodOrders::class, static fn ($app) => self::orders($app));
@@ -73,7 +99,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
 
             return new StateApplier($app->make(PriceRefs::class), $app->make(SubscriptionStore::class), $app->make(Members::class),
                 $app->make(PeriodSettler::class), $app->make(Settings::class), $app->make(Clock::class), $app->make(PlanCatalog::class),
-                $app->make(Checkouts::class), $app->make(Consents::class));
+                $app->make(Checkouts::class), $app->make(Consents::class), $app->make(History::class), $app->make(Mails::class));
         });
         $this->app->singleton(Subscriptions::class, static fn ($app) => new Subscriptions(
             $app->make(PlanCatalog::class),
@@ -87,6 +113,35 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             $app->make(Members::class),
             $app->make(Checkouts::class),
         ));
+        if (!$this->app->bound(Gate::class)) {
+            $this->app->singleton(Gate::class, static fn () => new Gate());
+        }
+
+        $this->app->singleton(Refunds::class, static fn ($app) => new Refunds(
+            $app->make(SubscriptionStore::class),
+            $app->make(StateApplier::class),
+            $app->make(WithdrawalWindow::class),
+            $app->make(Gate::class),
+            $app->make(Clock::class),
+            static fn () => $app->make(PaymentRefunder::class),
+            static fn () => $app->make(RefundQueries::class),
+            static fn () => $app->make(RecurringPayments::class),
+            static fn () => $app->make(ConnectionRepository::class),
+        ));
+        $this->app->singleton(Reads::class, static fn ($app) => new Reads(
+            $app->make(PlanCatalog::class),
+            $app->make(PriceRefs::class),
+            $app->make(SubscriptionStore::class),
+            $app->make(History::class),
+            $app->make(Mails::class),
+            $app->make(Refunds::class),
+            $app->make(Consents::class),
+            $app->make(WithdrawalWindow::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+            static fn () => $app->make(RefundQueries::class),
+            static fn () => $app->make(Recipients::class),
+        ));
         $this->app->singleton(Ticker::class, static fn ($app) => new Ticker(
             $app->make(StateApplier::class),
             $app->make(SubscriptionStore::class),
@@ -97,6 +152,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             static fn () => $app->make(SubscriptionInvoices::class),
             $app->make(Consents::class),
             $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null,
+            $app->make(Mails::class),
         ));
 
         // Consumers go in when the registry appears, in every process: before the worker reads the minimisation policy.
@@ -113,11 +169,47 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
     {
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
+        $this->loadViewsFrom(dirname(__DIR__) . '/views', self::NAME);
+
+        // The module under Modules: registerRoutingModule() refuses outside the backend and adds the mgr middleware and the module ACL.
+        if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.manager.enabled', true) && method_exists($this->app, 'registerRoutingModule')) {
+            $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', self::MODULE_ICON);
+        }
         $this->commands([TickCommand::class]);
 
         if ($this->app->make(Settings::class)->enabled && class_exists(Schedules::class)) {
             Schedules::everyMinute($this->app, TickCommand::NAME);
         }
+
+        self::listenForConsents($this->app);
+        self::registerMcpTools($this->app);
+    }
+
+    /** Offers the tools to AI agents when eMCP is installed with the markers that gate them; nothing loads otherwise. */
+    public static function registerMcpTools(Container $app): bool
+    {
+        if (!(bool) $app['config']->get('cms.settings.' . self::NAME . '.mcp.enabled', true) || !Mcp\ToolProvider::available()) {
+            return false;
+        }
+
+        $app->make(Mcp\ToolProvider::REGISTRY)->register(new Mcp\ToolProvider());
+
+        return true;
+    }
+
+    /**
+     * The package sends the consent confirmation itself: it listens to its own ConsentRecorded outbox event. In boot(),
+     * so the delivery worker announces it from a booted process; a listener that throws keeps it pending (R01).
+     */
+    public static function listenForConsents(Container $app): void
+    {
+        if (!$app->make(Settings::class)->mailsEnabled || !$app->bound('events')) {
+            return;
+        }
+
+        $app->make('events')->listen(Consents::RECORDED_EVENT, static function (array $confirmation) use ($app): void {
+            $app->make(Mails::class)->consentRecorded($confirmation);
+        });
     }
 
     /** The order writer: sCommerce when configured or available (PHP 8.4), else period records of this package. */

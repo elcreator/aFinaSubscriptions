@@ -333,3 +333,32 @@ function afsubRemoveTree(string $path): void
 
     @rmdir($path);
 }
+
+/** An active subscription of user 42 with a renewal (in_2) paid only by webhook. */
+function afsubRenewed(): string
+{
+    $uuid = afsubActive();
+    afsubAt('2027-01-06 10:00:00');
+    afsubWebhook('evt_sub_2', 'subscription.updated', afsubState($uuid, ['period_start' => AFSUB_PERIOD_END, 'period_end' => '2027-02-06T09:59:00.000Z',
+        'occurred_at' => '2027-01-06T09:59:10.000Z']));
+    afsubWebhook('evt_in_2', 'invoice.paid', afsubInvoice('in_2', $uuid, ['billing_reason' => 'cycle', 'period_start' => AFSUB_PERIOD_END,
+        'period_end' => '2027-02-06T09:59:00.000Z', 'occurred_at' => '2027-01-06T09:59:20.000Z']));
+    afsubDeliver();
+    afsubMock()->subscriptions['sub_1'] = new SubscriptionState('sub_1', 'active', '2027-01-06T09:59:10.000Z', 'prod_silver',
+        'price_silver_m', AFSUB_PERIOD_END, '2027-02-06T09:59:00.000Z', false, null, null, 'cus_1', $uuid);
+
+    return $uuid;
+}
+
+function afsubPeriod(string $invoice): object
+{
+    return DB::table('afsub_periods')->where('invoice_ref', $invoice)->first();
+}
+
+/** A refund made in the provider's dashboard, reported by webhook only. */
+function afsubDashboardRefund(string $invoice, int $amount, string $refundId = 're_dash_1'): void
+{
+    $period = afsubPeriod($invoice);
+    afsubWebhook('evt_' . $refundId, 'refund.succeeded', ['payment_id' => 'pi_' . $invoice, 'payment_ref' => $period->payment_id, 'capture_id' => 'ch_' . $invoice,
+        'amount_minor' => $amount, 'currency' => 'EUR', 'method' => 'card', 'occurred_at' => '2027-01-06T09:59:50.000Z', 'refund_id' => $refundId]);
+}

@@ -86,6 +86,10 @@ it('derives the local status from the provider facts and the clock', function (F
         canceledAt: '2026-12-05T00:00:00.000Z'), AFSUB_T, 'ended', null, '2026-12-08T00:00:00.000Z'],
     'canceled now' => [new Facts('canceled', true, canceledAt: '2026-12-09T00:00:00.000Z'), AFSUB_T, 'ended', null, '2026-12-09T00:00:00.000Z'],
     'unknown provider status' => [new Facts('paused', true), AFSUB_T, 'incomplete', null, null],
+    'revoked while active' => [new Facts('active', true, paidThrough: '2027-01-07T00:00:00.000Z', revokedAt: '2026-12-09T12:00:00.000Z'), AFSUB_T, 'ended',
+        null, '2026-12-09T12:00:00.000Z'],
+    'revoked in grace' => [new Facts('past_due', true, graceUntil: '2026-12-13T00:00:00.000Z', revokedAt: '2026-12-09T12:00:00.000Z'), AFSUB_T, 'ended',
+        null, '2026-12-09T12:00:00.000Z'],
 ]);
 
 it('splits a gross amount into net and tax in whole minor units', function (int $gross, int $rate, int $net, int $tax) {
