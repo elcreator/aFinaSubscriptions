@@ -147,7 +147,16 @@
                         @endforeach
                         @if($period['package_refund'])<span class="as-muted">{{ $period['package_refund']['reason'] }} · {{ $period['package_refund']['actor'] }}
                             · {{ $ui->t('ui_provider_cancel') }}: {{ $period['package_refund']['provider_cancel'] ?? '—' }}</span>
+                            @if($period['package_refund']['failed_after_end'])<div class="as-alert as-error" role="status">{{ $ui->t('ui_refund_failed_after_end') }}</div>@endif
                             @if($period['package_refund']['cancel'])<div class="as-alert as-error" role="status">{{ $ui->t('ui_cancel_' . $period['package_refund']['cancel']) }}</div>@endif
+                            @if($canRefund && ($period['package_refund']['failed_after_end'] || $period['package_refund']['cancel'] !== null))
+                            <form method="post" action="{{ $ui->action('retry') }}">
+                                <input type="hidden" name="_token" value="{{ $ui->csrf }}">
+                                <input type="hidden" name="subscription" value="{{ $data['id'] }}">
+                                <input type="hidden" name="period" value="{{ $period['id'] }}">
+                                <button type="submit" class="as-danger">{{ $ui->t('ui_retry') }}</button>
+                            </form>
+                            @endif
                         @endif
                     </td>
                 </tr>

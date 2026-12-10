@@ -42,6 +42,8 @@ use Illuminate\Support\Str;
  *
  * Access ends once the kernel holds the refund (requested, pending, unknown or confirmed). The provider is then asked
  * to cancel now: an explicit manager action, never the package's own decision.
+ * A refund the kernel reports failed after it ended access, and a cancel that did not go through, are asked again by
+ * retry() for that period only.
  */
 final class Refunds
 {
@@ -137,6 +139,26 @@ final class Refunds
         return $this->run($row, $period, self::WITHDRAWAL, (int) $due['refund_minor'], $reason, $this->gate->actorId($channel), $withdrawnAt);
     }
 
+    /**
+     * Asks again for a period's refund that failed, or its provider cancel that did not go through, e.g. after the
+     * kernel reported the failure once access had ended. Same kind, reason and amount due; a failed refund gets a new
+     * key and what was refunded of the payment since is subtracted again, so nothing is refunded twice.
+     *
+     * @throws SubscriptionRefused
+     * @throws \Elcreator\aFinaSubscriptions\Security\Forbidden
+     */
+    public function retry(string $subscriptionId, string $periodId, string $channel = 'manager'): RefundReceipt
+    {
+        $this->gate->requireRefund();
+        $row = $this->store->findByUuid($subscriptionId) ?? throw new SubscriptionRefused('not_found');
+        $period = DB::table(PeriodSettler::TABLE)->where('uuid', $periodId)->where('subscription_id', $row->id)->first()
+            ?? throw new SubscriptionRefused('nothing_to_retry');
+        $refund = DB::table(self::TABLE)->where('period_id', $period->id)->first() ?? throw new SubscriptionRefused('nothing_to_retry');
+
+        return $this->run($row, $period, (string) $refund->kind, (int) ($refund->due_minor ?? $refund->amount_minor), (string) $refund->reason,
+            $this->gate->actorId($channel), $refund->withdrawn_at === null ? null : (string) $refund->withdrawn_at);
+    }
+
     /** @return list<object> the package refunds of a subscription, oldest first */
     public function forSubscription(int $subscriptionId): array
     {
@@ -157,11 +179,13 @@ final class Refunds
         }
 
         if ($refund->status === RefundStatus::FAILED) {
-            throw new SubscriptionRefused('refund_failed', $refund->error_code === null ? null : (string) $refund->error_code);
+            throw new SubscriptionRefused($refund->ended_access_at === null ? 'refund_failed' : 'refund_failed_after_end',
+                $refund->error_code === null ? null : (string) $refund->error_code);
         }
 
         // The kernel holds the money (or nothing was left to return): access ends now, then billing.
         $row = $this->applier->revoke((int) $row->id, $this->clock->now(), $refund->kind === self::WITHDRAWAL ? 'withdrawn' : 'refunded', $actor);
+        DB::table(self::TABLE)->where('id', $refund->id)->whereNull('ended_access_at')->update(['ended_access_at' => (string) $row->revoked_at]);
         $cancel = $this->cancel($row, $refund, $actor);
 
         return new RefundReceipt((string) $refund->kind, (string) $row->uuid, (string) $period->uuid, (string) $refund->status, (int) $refund->amount_minor,
@@ -173,14 +197,24 @@ final class Refunds
     {
         $existing = DB::table(self::TABLE)->where('period_id', $period->id)->first();
 
+        // The kernel may have settled an open refund since: a failure found here is renewed below, never asked again.
+        if ($existing !== null && in_array($existing->status, [RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN], true)
+            && in_array($now = $this->current($existing), self::SETTLED, true)) {
+            DB::table(self::TABLE)->where('id', $existing->id)->where('idempotency_key', $existing->idempotency_key)->where('status', $existing->status)
+                ->update(['status' => $now, 'updated_at' => Carbon::now()]);
+            $existing = DB::table(self::TABLE)->where('id', $existing->id)->first();
+        }
+
         if ($existing !== null && !in_array($existing->status, [self::REFUSED, RefundStatus::FAILED], true)) {
             return $existing;
         }
 
-        $amount = max(0, min($wanted, (int) $period->amount_minor) - $this->held($period));
+        $due = min($wanted, (int) $period->amount_minor);
+        $amount = max(0, $due - $this->held($period));
         $attempt = $existing === null ? 1 : (int) $existing->attempt + ($existing->status === RefundStatus::FAILED ? 1 : 0);
         $values = [
             'kind' => $kind,
+            'due_minor' => $due,
             'amount_minor' => $amount,
             'attempt' => $attempt,
             'idempotency_key' => 'afsub:refund:' . $period->uuid . ':' . $attempt,

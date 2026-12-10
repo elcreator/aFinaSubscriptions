@@ -478,3 +478,65 @@ it('keeps a provider cancel settled by a state applied during the call when the 
     expect($answer)->toBe('confirmed')
         ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed');
 });
+
+/** The kernel learns that the period's refund, pending at the provider, failed. */
+function afsubRefundFailedLater(string $invoice, int $index = 0): void
+{
+    $period = afsubPeriod($invoice);
+    $request = afsubMock()->refunds[$index];
+    afsubWebhook('evt_rf_' . $index, 'refund.failed', ['payment_id' => 'pi_' . $invoice, 'payment_ref' => $period->payment_id, 'capture_id' => 'ch_' . $invoice,
+        'amount_minor' => $request['money']['amount_minor'], 'currency' => 'EUR', 'method' => 'card', 'occurred_at' => '2027-01-10T12:30:00.000Z',
+        'refund_id' => 're_mock_' . substr(hash('sha256', $request['idempotency_key']), 0, 16), 'failure_code' => 'expired_card']);
+}
+
+it('shows a refund that failed after access ended and retries it once with a new key, never refunding twice', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubAt('2027-01-10 12:00:00');
+    afsubMock()->nextRefund = OutcomeStatus::PENDING;
+    $first = afsubRefunds()->endNow($uuid, 'Ended');
+
+    afsubAt('2027-01-10 12:31:00');
+    afsubRefundFailedLater('in_2');
+    $reads = Container::getInstance()->make(Reads::class);
+    $health = $reads->health()['open_refunds'];
+    $page = $reads->member($uuid)['paid_periods'][1]['package_refund'];
+
+    afsubMock()->nextRefund = OutcomeStatus::CONFIRMED;
+    $retried = afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid);
+    $again = afsubRefunds()->retry($uuid, afsubPeriod('in_2')->uuid);
+
+    expect($first->status)->toBe('pending')
+        ->and($first->revoked)->toBeTrue()
+        ->and($health)->toMatchArray(['count' => 0, 'failed' => 1])
+        ->and($page)->toMatchArray(['status' => 'failed', 'failed_after_end' => true])
+        ->and($retried->status)->toBe('confirmed')
+        ->and($retried->amountMinor)->toBe(690)
+        ->and($again->refundId)->toBe($retried->refundId)
+        ->and(DB::table('afsub_refunds')->first())->toMatchObject(['attempt' => 2, 'reason' => 'Ended', 'status' => 'confirmed'])
+        ->and(DB::table('afsub_refunds')->value('idempotency_key'))->toEndWith(':2')
+        ->and(afsubMock()->refunds)->toHaveCount(2)
+        ->and($reads->health()['open_refunds']['failed'])->toBe(0);
+});
+
+it('keeps access ended and says so when the retried refund fails again; a retry needs both refund keys', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubAt('2027-01-10 12:00:00');
+    afsubMock()->nextRefund = OutcomeStatus::PENDING;
+    afsubRefunds()->endNow($uuid, 'Ended');
+    afsubAt('2027-01-10 12:31:00');
+    afsubRefundFailedLater('in_2');
+    $period = afsubPeriod('in_2')->uuid;
+
+    afsubManager(['subscriptions_view', 'subscriptions_refund']);
+    $forbidden = afsubCaught(fn () => afsubRefunds()->retry($uuid, $period));
+    afsubManager();
+    afsubMock()->nextRefund = OutcomeStatus::REJECTED;
+
+    expect($forbidden)->toBeInstanceOf(Forbidden::class)
+        ->and(afsubRefusal(fn () => afsubRefunds()->retry($uuid, $period)))->toBe('refund_failed_after_end')
+        ->and(afsubRefusal(fn () => afsubRefunds()->retry($uuid, '00000000-0000-0000-0000-000000000000')))->toBe('nothing_to_retry')
+        ->and(afsubRow($uuid)->revoked_at)->not->toBeNull()
+        ->and(Container::getInstance()->make(Reads::class)->health()['open_refunds']['failed'])->toBe(1);
+});

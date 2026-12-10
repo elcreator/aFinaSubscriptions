@@ -134,7 +134,8 @@ final class Reads
                 'order' => $period->order_id === null ? null : ['source' => $period->order_source, 'type' => $period->order_type, 'id' => $period->order_id],
                 'refunds' => array_map(static fn ($r) => ['status' => $r->status, 'amount_minor' => $r->amountMinor, 'currency' => $r->currency,
                     'origin' => $r->origin, 'at' => $r->createdAt?->format('Y-m-d\TH:i:s.v\Z'), 'error' => $r->errorCode], $kernel),
-                'package_refund' => $mine === null ? null : ['kind' => $mine->kind, 'status' => $this->packageRefunds->current($mine), 'amount_minor' => (int) $mine->amount_minor,
+                'package_refund' => $mine === null ? null : ['kind' => $mine->kind, 'status' => $status = $this->packageRefunds->current($mine),
+                    'amount_minor' => (int) $mine->amount_minor, 'failed_after_end' => $status === 'failed' && $mine->ended_access_at !== null,
                     'reason' => $mine->reason, 'actor' => $mine->actor_id, 'withdrawn_at' => $mine->withdrawn_at, 'provider_cancel' => $mine->provider_cancel,
                     'cancel' => match (true) {
                         in_array($mine->provider_cancel, Refunds::CANCEL_OPEN, true) => 'pending',
@@ -201,22 +202,27 @@ final class Reads
     }
 
     /**
-     * Package refunds not settled yet, as the kernel sees them now, and those whose provider cancel is not confirmed
-     * yet (cancel_pending) or did not go through (cancel_failed): the member has no access but may still be billed.
+     * Package refunds not settled yet, as the kernel sees them now; those that failed after they ended access (failed:
+     * no access and no money back); and those whose provider cancel is not confirmed yet (cancel_pending) or did not go
+     * through (cancel_failed): the member has no access but may still be billed. Each waits for a retry.
      *
-     * @return array{count: int, cancel_pending: int, cancel_failed: int}
+     * @return array{count: int, failed: int, cancel_pending: int, cancel_failed: int}
      */
     private function openRefunds(): array
     {
         $open = 0;
+        $failed = 0;
 
-        DB::table(Refunds::TABLE)->whereIn('status', [Refunds::INTENT, 'requested', 'pending', 'unknown'])->chunkById(self::PAGE_SIZE, function ($refunds) use (&$open) {
-            foreach ($refunds as $refund) {
-                $open += in_array($this->packageRefunds->current($refund), ['confirmed', 'failed'], true) ? 0 : 1;
-            }
-        });
+        DB::table(Refunds::TABLE)->whereIn('status', [Refunds::INTENT, 'requested', 'pending', 'unknown', 'failed'])->chunkById(self::PAGE_SIZE,
+            function ($refunds) use (&$open, &$failed) {
+                foreach ($refunds as $refund) {
+                    $status = $this->packageRefunds->current($refund);
+                    $open += in_array($status, Refunds::SETTLED, true) ? 0 : 1;
+                    $failed += $status === 'failed' && $refund->ended_access_at !== null ? 1 : 0;
+                }
+            });
 
-        return ['count' => $open, 'cancel_pending' => DB::table(Refunds::TABLE)->whereIn('provider_cancel', Refunds::CANCEL_OPEN)->count(),
+        return ['count' => $open, 'failed' => $failed, 'cancel_pending' => DB::table(Refunds::TABLE)->whereIn('provider_cancel', Refunds::CANCEL_OPEN)->count(),
             'cancel_failed' => DB::table(Refunds::TABLE)->whereIn('provider_cancel', Refunds::CANCEL_FAILED)->count()];
     }
 

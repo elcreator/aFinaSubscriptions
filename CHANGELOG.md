@@ -6,6 +6,7 @@
 - Permissions `subscriptions_view`, `subscriptions_manage` and `subscriptions_refund`; the role Membership manager sees subscribers, payments and deliveries without refunds.
 - Refund last invoice and end now, with a reason, through aFina's PaymentRefunder: one refund per period, never twice, also after a refund made in the provider's dashboard. Access ends at once and stays ended.
 - A withdrawal in service mode refunds the pro-rata rest of the first period and ends access.
+- Pending provider cancels are reconciled from later subscription states; failed cancels and refunds that failed after access ended show in health and on the member page, with a Retry action.
 - Mails: dunning on days 0 and 3, cancel confirmation and the consent confirmation, each once.
 - The consent confirmation waits for the initial period's order.
 - MCP tools `subscriptions.health`, `subscriptions.member` and `subscriptions.refund` (needs `mcp:destructive`).

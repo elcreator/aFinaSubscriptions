@@ -23,7 +23,7 @@ use Symfony\Component\HttpFoundation\Response;
 final class ModuleController
 {
     public const TABS = ['plans', 'subscribers'];
-    public const NOTICES = ['refunded', 'withdrawn', 'cancel_failed', 'cancel_pending'];
+    public const NOTICES = ['refunded', 'withdrawn', 'retried', 'cancel_failed', 'cancel_pending'];
 
     public function index(Request $request): Response
     {
@@ -41,6 +41,12 @@ final class ModuleController
     {
         return $this->change($request, 'withdrawn', fn (Refunds $refunds, string $id) => $refunds->withdraw($id,
             self::withdrawnAt(self::field($request, 'withdrawn_at')), self::field($request, 'reason')));
+    }
+
+    /** Asks again for a period's refund that failed after access ended, or for its provider cancel. */
+    public function retry(Request $request): Response
+    {
+        return $this->change($request, 'retried', fn (Refunds $refunds, string $id) => $refunds->retry($id, self::field($request, 'period')));
     }
 
     /** @param callable(Refunds, string): \Elcreator\aFinaSubscriptions\Refunds\RefundReceipt $call */

@@ -214,6 +214,23 @@ it('tells a pending provider cancel apart and shows it on the member page until 
         ->and($page)->toContain('Provider cancel: pending')->toContain('has not confirmed the cancel yet');
 });
 
+it('offers a retry for a cancel the provider did not take, and asks only that period again', function () {
+    $uuid = afsubActive();
+    afsubAs(AFSUB_ADMIN);
+    $remote = afsubMock()->subscriptions;
+    afsubMock()->subscriptions = [];
+    afsubPost('refund', ['subscription' => $uuid, 'reason' => 'Customer request']);
+    $page = afsubGet(['member' => $uuid])->getContent();
+    afsubMock()->subscriptions = $remote;
+
+    $done = afsubPost('retry', ['subscription' => $uuid, 'period' => DB::table('afsub_periods')->value('uuid')]);
+
+    expect($page)->toContain('/retry"')->toContain('The provider did not cancel')
+        ->and($done->headers->get('Location'))->toEndWith('&notice=retried')
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed')
+        ->and(afsubMock()->refunds)->toHaveCount(1);
+});
+
 it('boots: registers the module views, the consent listener and the MCP tools', function () {
     require_once dirname(__DIR__) . '/Support/McpStubs.php';
     $this->app->instance(EvolutionCMS\eMCP\Services\ToolRegistry::class, $registry = new EvolutionCMS\eMCP\Services\ToolRegistry());

@@ -175,6 +175,13 @@ Never twice:
 
 Access ends once aFina holds the refund (requested, pending, unknown or confirmed). The subscription is then `ended` for good (`revoked_at`): no later provider state or payment gives access or an allowance again. The provider cancel is a manager's explicit action; the package still never cancels on its own.
 
+Outcomes that come later are followed up:
+
+- A provider cancel answered `pending` (or not answered) is settled by the next subscription state: `canceled` confirms it; `active` or `past_due` observed after the request fails it. A repeat of the action reads the provider subscription once; there is no polling. Health counts pending (`cancel_pending`) and failed (`cancel_failed`) cancels.
+- A refund aFina reports as failed after it ended access leaves the member with neither access nor money: health counts it (`failed`) and the member page shows it.
+- Both have a Retry button on the member page (both refund permissions). It asks again for that period only: a failed refund with a new key and the amount due less what was refunded of the payment since, a failed cancel with a new key.
+- An answer is recorded only for the attempt (key) that asked, so a slow answer never overwrites a newer attempt.
+
 ## Mails
 
 The package mails members through the site's mail settings (`evo()->sendmail()`), to the e-mail of the web user. Each mail goes out once per subscription and occasion (`afsub_mails`):

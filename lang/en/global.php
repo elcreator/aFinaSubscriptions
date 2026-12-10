@@ -37,6 +37,8 @@ return [
     'refused_refund_refused' => 'aFina refused the refund; nothing was sent.',
     'refused_refund_failed' => 'The payment provider refused the refund. Access was kept.',
     'refused_refund_already_recorded' => 'This period has a refund of another kind already; nothing more was refunded.',
+    'refused_refund_failed_after_end' => 'The payment provider refused the refund after access had ended. Access stays ended: retry, or refund in the provider dashboard.',
+    'refused_nothing_to_retry' => 'This period has no refund to retry.',
     'refused_refund_superseded' => 'Another attempt at this refund started meanwhile; reload the page to see its result.',
 
     // Manager permissions and the module.
@@ -61,6 +63,9 @@ return [
     'ui_notice_cancel_failed' => 'The money went back and access ended, but the payment provider did not take the cancel: the member may still be billed. Repeat the action to ask the provider again.',
     'ui_provider_cancel' => 'Provider cancel',
     'ui_notice_cancel_pending' => 'The money went back and access ended. The payment provider has not confirmed the cancel yet: the member page shows it until it does.',
+    'ui_notice_retried' => 'The refund and the provider cancel were asked again.',
+    'ui_refund_failed_after_end' => 'The refund failed after access had ended: the member has neither access nor the money back. Retry to ask again.',
+    'ui_retry' => 'Retry',
     'ui_cancel_pending' => 'The provider has not confirmed the cancel yet: the member may still be billed.',
     'ui_cancel_failed' => 'The provider did not cancel: the member may still be billed. Retry to ask it again.',
     'ui_notice_withdrawn' => 'The withdrawal was carried out: the rest of the first period was refunded and access ended.',
