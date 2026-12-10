@@ -73,6 +73,9 @@ final class Refunds
     /** Refund statuses after which run() ends access: the kernel holds the refund, or nothing was left to return. */
     public const HELD = [RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN, RefundStatus::CONFIRMED, self::COVERED];
 
+    /** A sibling refund row's cancel in one of these covers the subscription: no second cancel goes out (unknown may have). */
+    private const CANCEL_COVERS = ['confirmed', 'requested', 'pending', 'unknown'];
+
     /** After how long a claimed cancel without an answer counts as interrupted: well past the kernel's operation lease. */
     public const CANCEL_STALE_MINUTES = 15;
 
@@ -303,6 +306,7 @@ final class Refunds
      * open one (requested, pending) is looked up once: canceled confirms it, a billing state observed after the request
      * fails it and asks again. An unknown one is asked again with the same key (the kernel never sends it twice), a
      * rejected or failed one with a new key. Subscription states delivered later settle open ones too (reconcileCancels).
+     * Not asked when a sibling refund row of the subscription has a confirmed or open cancel: recorded not_needed.
      */
     private function cancel(object $row, object $refund, string $actor): string
     {
@@ -345,9 +349,19 @@ final class Refunds
 
         $attempt = max(1, (int) $refund->cancel_attempt + (in_array($refund->provider_cancel, ['rejected', 'error', 'failed'], true) ? 1 : 0));
 
-        // Claims the attempt against the row as read: a concurrent click or a state applied meanwhile wins.
-        if (!$this->claim($refund, 'requested', $attempt)) {
-            return $this->cancelState($refund);
+        // Claims the attempt against the row as read: a concurrent click or a state applied meanwhile wins. Under the
+        // subscription's lock, so two refund rows of one subscription never both send a cancel.
+        $claimed = DB::transaction(function () use ($row, $refund, $attempt) {
+            DB::table(SubscriptionStore::TABLE)->where('id', $row->id)->lockForUpdate()->first();
+            $covered = DB::table(self::TABLE)->where('subscription_id', $row->id)->where('id', '<>', $refund->id)
+                ->whereIn('provider_cancel', self::CANCEL_COVERS)->exists();
+
+            return $covered ? ($this->claim($refund, 'not_needed', (int) $refund->cancel_attempt) ? 'not_needed' : null)
+                : ($this->claim($refund, 'requested', $attempt) ? 'requested' : null);
+        });
+
+        if ($claimed !== 'requested') {
+            return $claimed ?? $this->cancelState($refund);
         }
 
         try {

@@ -721,3 +721,44 @@ it('asks a stale claimed cancel again with the same key when the provider cannot
         ->and(DB::table('afsub_refunds')->value('cancel_attempt'))->toBe(1)
         ->and(DB::table('afsub_refunds')->value('provider_cancel'))->not->toBe('requested');
 });
+
+/** An earlier refund row of the subscription, on the first period, whose provider cancel stands at $cancel. */
+function afsubSiblingRefund(string $uuid, string $cancel): void
+{
+    $period = afsubPeriod('in_1');
+    DB::table('afsub_refunds')->insert(['uuid' => 'cccccccc-0000-4000-8000-000000000002', 'subscription_id' => afsubRow($uuid)->id, 'period_id' => $period->id,
+        'kind' => 'withdrawal', 'payment_id' => $period->payment_id, 'amount_minor' => 100, 'currency' => 'EUR', 'idempotency_key' => 'k_sibling', 'reason' => 'r',
+        'actor_id' => 'manager:1', 'status' => 'confirmed', 'provider_cancel' => $cancel, 'cancel_attempt' => 1, 'cancel_requested_at' => '2027-01-09T12:00:00.000Z',
+        'ended_access_at' => '2027-01-09T12:00:00.000Z']);
+}
+
+it('sends no second provider cancel for a refund whose sibling row has one confirmed or open', function (string $sibling, int $calls, string $mine) {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubSiblingRefund($uuid, $sibling);
+    afsubAt('2027-01-10 12:00:00');
+
+    $receipt = afsubRefunds()->endNow($uuid, 'Ended');
+
+    expect(afsubCancelKeys())->toHaveCount($calls)
+        ->and($receipt->providerCancel)->toBe($mine)
+        ->and(DB::table('afsub_refunds')->where('kind', 'withdrawal')->value('provider_cancel'))->toBe($sibling);
+})->with([
+    'confirmed' => ['confirmed', 0, 'not_needed'],
+    'pending' => ['pending', 0, 'not_needed'],
+    'requested' => ['requested', 0, 'not_needed'],
+    'unknown' => ['unknown', 0, 'not_needed'],
+    'failed asks' => ['failed', 1, 'confirmed'],
+]);
+
+it('does not resume an interrupted cancel from the tick when a sibling refund row has a confirmed one', function () {
+    $uuid = afsubInterruptedRefund();
+    afsubSiblingRefund($uuid, 'confirmed');
+    afsubAt('2027-01-10 12:01:00');
+
+    afsubTickNow();
+
+    expect(afsubCancelKeys())->toBe([])
+        ->and(DB::table('afsub_refunds')->where('kind', 'end_now')->value('provider_cancel'))->toBe('not_needed')
+        ->and(Refunds::unrequestedCancels()->count())->toBe(0);
+});
