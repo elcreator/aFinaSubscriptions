@@ -327,21 +327,15 @@ final class Refunds
         }
 
         if (in_array($refund->provider_cancel, self::CANCEL_OPEN, true)) {
+            // A stale claim goes on without a connection: recorded as an error, so the operator hears of it.
             if ($context === null) {
-                return (string) $refund->provider_cancel;
+                if (!$this->stale($refund)) {
+                    return (string) $refund->provider_cancel;
+                }
+            } else {
+                $refund = $this->lookUp($row, $refund, $context);
             }
 
-            try {
-                $state = ($this->recurring)()->subscription($context, (string) $row->subscription_ref);
-                // Read now, so after the request whatever time the provider puts on it.
-                self::reconcileCancels((int) $row->id, $state->status, $state->observedAt, (int) $refund->id, true);
-            } catch (\Throwable) {
-                // Not readable now: the open cancel stays open until a state arrives or the next attempt.
-            }
-
-            $refund = DB::table(self::TABLE)->where('id', $refund->id)->first();
-
-            // A stale claim the read did not settle is sent again below with the same key: the kernel never sends it twice.
             if ($refund->provider_cancel !== 'failed' && !$this->stale($refund)) {
                 return (string) $refund->provider_cancel;
             }
@@ -349,6 +343,7 @@ final class Refunds
 
         $attempt = max(1, (int) $refund->cancel_attempt + (in_array($refund->provider_cancel, ['rejected', 'error', 'failed'], true) ? 1 : 0));
 
+        // A stale claim the read did not settle keeps its attempt, so its key: the kernel never sends one key twice.
         // Claims the attempt against the row as read: a concurrent click or a state applied meanwhile wins. Under the
         // subscription's lock, so two refund rows of one subscription never both send a cancel.
         $claimed = DB::transaction(function () use ($row, $refund, $attempt) {
@@ -376,6 +371,20 @@ final class Refunds
             OutcomeStatus::REJECTED => 'rejected',
             default => 'unknown',
         });
+    }
+
+    /** Reads the provider subscription once to settle an open cancel; returns the refund row as it stands after. */
+    private function lookUp(object $row, object $refund, ExecutionContext $context): object
+    {
+        try {
+            $state = ($this->recurring)()->subscription($context, (string) $row->subscription_ref);
+            // Read now, so after the request whatever time the provider puts on it.
+            self::reconcileCancels((int) $row->id, $state->status, $state->observedAt, (int) $refund->id, true);
+        } catch (\Throwable) {
+            // Not readable now: the open cancel stays open until a state arrives or the next attempt.
+        }
+
+        return DB::table(self::TABLE)->where('id', $refund->id)->first();
     }
 
     /** Whether the cancel was claimed long enough ago that its call must have stopped before an answer was recorded. */

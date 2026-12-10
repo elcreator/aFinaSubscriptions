@@ -762,3 +762,15 @@ it('does not resume an interrupted cancel from the tick when a sibling refund ro
         ->and(DB::table('afsub_refunds')->where('kind', 'end_now')->value('provider_cancel'))->toBe('not_needed')
         ->and(Refunds::unrequestedCancels()->count())->toBe(0);
 });
+
+it('records a stale claimed cancel as an error, for the operator, when its connection cannot be loaded', function () {
+    $uuid = afsubClaimedCancel();
+    DB::table('afsub_subscriptions')->where('uuid', $uuid)->update(['connection_id' => 'gone']);
+    afsubAt('2027-01-10 12:20:00');
+
+    afsubTickNow();
+
+    expect(afsubCancelKeys())->toBe([])
+        ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('error')
+        ->and(afsubCancelHealth())->toBe([0, 1]);
+});
