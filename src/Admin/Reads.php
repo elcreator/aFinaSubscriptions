@@ -141,6 +141,7 @@ final class Reads
                         in_array($mine->provider_cancel, Refunds::CANCEL_OPEN, true) => 'pending',
                         in_array($mine->provider_cancel, Refunds::CANCEL_FAILED, true) => 'failed',
                         Refunds::cancelUnrequested($mine, $row) => 'unrequested',
+                        Refunds::cancelUncovered($mine, $row) => 'uncovered',
                         default => null,
                     }],
             ];

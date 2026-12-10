@@ -866,3 +866,24 @@ it('records the other refunds of the scan when one record cannot be read, and co
         ->and(DB::table('afsub_refunds')->where('kind', 'end_now')->value('status'))->toBe('failed')
         ->and(DB::table('afsub_refunds')->where('kind', 'withdrawal')->value('status'))->toBe('pending');
 });
+
+it('offers Retry on the member page for a cancel left to a sibling once that sibling no longer covers it (review r02c-0)', function () {
+    $uuid = afsubRenewed();
+    afsubManager();
+    afsubSiblingRefund($uuid, 'unknown');
+    afsubAt('2027-01-10 12:00:00');
+    afsubRefunds()->endNow($uuid, 'Ended');
+    $reads = Container::getInstance()->make(Reads::class);
+    $page = static fn () => $reads->member($uuid)['paid_periods'][1]['package_refund'];
+    $covered = $page();
+    DB::table('afsub_refunds')->where('kind', 'withdrawal')->update(['provider_cancel' => 'failed']);
+    $uncovered = $page();
+    afsubRemoteState($uuid, 'canceled', '2027-01-10T12:01:00.000Z');
+    DB::table('afsub_subscriptions')->where('uuid', $uuid)->update(['provider_status' => 'canceled']);
+    $canceled = $page();
+
+    expect($covered)->toMatchArray(['provider_cancel' => 'not_needed', 'cancel' => null])
+        ->and($uncovered)->toMatchArray(['provider_cancel' => 'not_needed', 'cancel' => 'uncovered'])
+        ->and($canceled['cancel'])->toBeNull()
+        ->and(afsubCancelKeys())->toBe([]);
+});

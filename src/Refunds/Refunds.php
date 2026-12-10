@@ -315,7 +315,7 @@ final class Refunds
      */
     private function cancel(object $row, object $refund, string $actor): string
     {
-        if ($refund->provider_cancel === 'confirmed' || ($refund->provider_cancel === 'not_needed' && !$this->billsUncovered($row, $refund))) {
+        if ($refund->provider_cancel === 'confirmed' || ($refund->provider_cancel === 'not_needed' && !self::cancelUncovered($refund, $row))) {
             return (string) $refund->provider_cancel;
         }
 
@@ -382,9 +382,9 @@ final class Refunds
     }
 
     /** Whether a cancel recorded not_needed must be asked after all: billing may go on and no sibling cancel covers it now. */
-    private function billsUncovered(object $row, object $refund): bool
+    public static function cancelUncovered(object $refund, object $row): bool
     {
-        return $row->subscription_ref !== null && $row->provider_status !== SubscriptionContract::CANCELED
+        return $refund->provider_cancel === 'not_needed' && $row->subscription_ref !== null && $row->provider_status !== SubscriptionContract::CANCELED
             && !DB::table(self::TABLE)->where('subscription_id', $row->id)->where('id', '<>', $refund->id)->whereIn('provider_cancel', self::CANCEL_COVERS)->exists();
     }
 
