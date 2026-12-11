@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Changed: the switch `enable` is now `enabled`, read from `AFINASUBSCRIPTIONS_ENABLED`. Off, the package registers nothing in the core (consumers, schedule, command, Manager module, MCP tools, consent listener).
 - Docs: `docs/configuration.md` lists every option of the package and where it is set; a test keeps it complete.
 - Changed: README shortened to a pitch, features and install; the manuals moved to new `docs/` pages.
 - A plan change within a level (monthly to yearly) publishes `MembershipLevelChanged` with a new revision, the same level and reason `plan_changed`.

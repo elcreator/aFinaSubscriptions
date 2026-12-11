@@ -34,7 +34,7 @@ it('keeps an operator-configured policy and registers nothing when switched off'
     $app->make(SubscriptionRegistry::class);
 
     expect($app['config']->get('cms.settings.aFina.minimisation.recipients')[AFSUB_TEST])->toBe($custom)
-        ->and(afsubBoot(['enable' => false])->make(SubscriptionRegistry::class)->handledConsumers())->toBe([]);
+        ->and(afsubBoot(['enabled' => false])->make(SubscriptionRegistry::class)->handledConsumers())->toBe([]);
 });
 
 it('does not touch the database while the provider registers', function () {
@@ -190,4 +190,28 @@ it('ignores a failed attempt older than the last payment', function () {
 
     expect(afsubRow($uuid))->toMatchObject(['failing_since' => null, 'status' => 'active'])
         ->and(collect(afsubDeliveries())->firstWhere(0, 'SubscriptionInvoiceFailed')[1])->toBe('succeeded');
+});
+
+it('registers module, command, consumers, MCP tools and consent listener when enabled', function () {
+    require_once dirname(__DIR__) . '/Support/McpStubs.php';
+    $app = afsubBoot();
+    $app->instance(EvolutionCMS\eMCP\Services\ToolRegistry::class, $tools = new EvolutionCMS\eMCP\Services\ToolRegistry());
+    (new aFinaSubscriptionsServiceProvider($app))->boot();
+
+    expect($app->modules)->toBe(['aFinaSubscriptions'])
+        ->and($tools->toolsFor('content'))->not->toBe([])
+        ->and($app->make(SubscriptionRegistry::class)->handledConsumers())->not->toBe([])
+        ->and($app['events']->hasListeners(Elcreator\aFinaSubscriptions\Withdrawal\Consents::RECORDED_EVENT))->toBeTrue();
+});
+
+it('registers nothing in the core when switched off', function () {
+    require_once dirname(__DIR__) . '/Support/McpStubs.php';
+    $app = afsubBoot(['enabled' => false]);
+    $app->instance(EvolutionCMS\eMCP\Services\ToolRegistry::class, $tools = new EvolutionCMS\eMCP\Services\ToolRegistry());
+    (new aFinaSubscriptionsServiceProvider($app))->boot();
+
+    expect($app->modules)->toBe([])
+        ->and($tools->toolsFor('content'))->toBe([])
+        ->and($app->make(SubscriptionRegistry::class)->handledConsumers())->toBe([])
+        ->and($app['events']->hasListeners(Elcreator\aFinaSubscriptions\Withdrawal\Consents::RECORDED_EVENT))->toBeFalse();
 });

@@ -187,13 +187,18 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadViewsFrom(dirname(__DIR__) . '/views', self::NAME);
 
+        // Off: nothing else reaches the core. This package registers no data-subject (erasure/export) listener.
+        if (!$this->app->make(Settings::class)->enabled) {
+            return;
+        }
+
         // The module under Modules: registerRoutingModule() refuses outside the backend and adds the mgr middleware and the module ACL.
         if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.manager.enabled', true) && method_exists($this->app, 'registerRoutingModule')) {
             $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', self::MODULE_ICON);
         }
         $this->commands([TickCommand::class]);
 
-        if ($this->app->make(Settings::class)->enabled && class_exists(Schedules::class)) {
+        if (class_exists(Schedules::class)) {
             Schedules::everyMinute($this->app, TickCommand::NAME);
         }
 
@@ -245,7 +250,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
     /** A live and a test consumer: a test connection's events never change live subscriptions. */
     private function subscribe(SubscriptionRegistry $registry, Container $app): void
     {
-        if (!(bool) $app['config']->get('cms.settings.' . self::NAME . '.enable', true)) {
+        if (!(bool) $app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
             return;
         }
 

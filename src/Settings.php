@@ -65,7 +65,7 @@ final readonly class Settings
         $manager = trim((string) ($config['mails']['manager_url'] ?? ''));
 
         return new self(
-            enabled: (bool) ($config['enable'] ?? true),
+            enabled: (bool) ($config['enabled'] ?? true),
             connections: $connections,
             graceDays: $int($config['grace_days'] ?? null, 7, 0, 90),
             withdrawalDays: $int($config['withdrawal']['period_days'] ?? null, 14, 0, 365), // LB-EU-CRD-9-1, LB-SK-CONSUMER-20-1

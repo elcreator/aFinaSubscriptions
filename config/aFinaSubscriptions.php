@@ -5,8 +5,8 @@
  * a site lists its own. Credentials never go here: the payment connection holds them in aFina.
  */
 return [
-    // Off: no consumer, no schedule, no checkout.
-    'enable' => true,
+    // Off: no consumer, schedule, manager module or MCP tool; checkout is refused. Set AFINASUBSCRIPTIONS_ENABLED=false on a staging copy.
+    'enabled' => (bool) env('AFINASUBSCRIPTIONS_ENABLED', true),
 
     // Membership levels a plan can grant, lowest first. Any number, any codes, e.g. ['silver', 'gold'].
     // The order decides upgrade (now) against downgrade (at the period end).
