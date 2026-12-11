@@ -11,6 +11,7 @@ use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
+use Elcreator\aFinaSubscriptions\Refunds\Revocations;
 use Elcreator\aFinaSubscriptions\Settings;
 use Elcreator\aFinaSubscriptions\State\Status;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
@@ -47,6 +48,7 @@ final class Reads
         private Clock $clock,
         private \Closure $refunds,
         private \Closure $recipients,
+        private ?Revocations $revocations = null,
     ) {
     }
 
@@ -167,6 +169,12 @@ final class Reads
             'consent' => $consent === null ? null : ['mode' => $consent['mode'], 'accepted_at' => $consent['accepted_at'], 'text_version' => $consent['text_version'],
                 'period_days' => $consent['period_days']],
             'withdrawal' => $this->window->state($subscriptionId),
+            'revocations' => array_map(static fn ($r) => ['id' => (string) $r->uuid, 'period_id' => (string) $periods->firstWhere('id', $r->period_id)?->uuid,
+                'kind' => (string) $r->kind, 'source' => (string) $r->source, 'refunded_minor' => (int) $r->refunded_minor,
+                'currency' => (string) $periods->firstWhere('id', $r->period_id)?->currency, 'proposed' => (int) $r->proposed,
+                'revoke' => $r->revoke === null ? null : (int) $r->revoke, 'status' => (string) $r->status, 'actor' => $r->actor_id, 'reason' => $r->reason,
+                'decided_at' => $r->decided_at], $this->revocations?->forSubscription((int) $row->id) ?? []),
+            'revoke_preview' => $this->revokePreview($periods),
             'timeline' => $this->timeline($row, $periods->all(), $mails),
         ];
     }
@@ -201,7 +209,22 @@ final class Reads
             'unannounced_consents' => $this->consents->unannounced(),
             'failing_mails' => $this->mails->failing(),
             'open_refunds' => $this->openRefunds(),
+            'awaiting_credit_decisions' => $this->revocations?->awaitingCount() ?? 0,
         ];
+    }
+
+    /**
+     * What "refund last invoice and end now" would propose to take back per allowance kind: the whole period refunded.
+     *
+     * @param \Illuminate\Support\Collection<int, object> $periods
+     * @return array<string, array{proposed: int, quantity: int}>
+     */
+    private function revokePreview(\Illuminate\Support\Collection $periods): array
+    {
+        $last = $periods->filter(static fn ($p) => $p->status === PeriodSettler::ALLOCATED && (int) $p->amount_minor > 0)
+            ->sortBy(static fn ($p) => ($p->period_start ?? $p->paid_at) . sprintf('|%020d', $p->id))->last();
+
+        return $last === null || $this->revocations === null ? [] : $this->revocations->preview($last, (int) $last->amount_minor);
     }
 
     /**

@@ -12,7 +12,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('subscriptions.member')]
-#[Description('Read-only. One subscription, by its id or by the member\'s user id (the newest one): status, plan, level, period, grace, its paid periods with their orders and refunds, mails sent, the withdrawal window and the history (opened, paid, status and plan changes, failed attempts, refunds). The e-mail is masked; no provider customer data.')]
+#[Description('Read-only. One subscription, by its id or by the member\'s user id (the newest one): status, plan, level, period, grace, its paid periods with their orders and refunds, mails sent, the withdrawal window, credits decisions after refunds (revocations; awaiting ones wait for subscriptions.revoke) with the proposal for a refund now (revoke_preview), and the history (opened, paid, status and plan changes, failed attempts, refunds). The e-mail is masked; no provider customer data.')]
 #[IsReadOnly]
 class MemberTool extends Tool
 {

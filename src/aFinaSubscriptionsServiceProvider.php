@@ -150,6 +150,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             $app->make(Clock::class),
             static fn () => $app->make(RefundQueries::class),
             static fn () => $app->make(Recipients::class),
+            $app->make(Revocations::class),
         ));
         $this->app->singleton(Ticker::class, static fn ($app) => new Ticker(
             $app->make(StateApplier::class),

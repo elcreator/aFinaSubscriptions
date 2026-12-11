@@ -238,7 +238,7 @@ it('boots: registers the module views, the consent listener and the MCP tools', 
     (new Elcreator\aFinaSubscriptions\aFinaSubscriptionsServiceProvider($this->app))->boot();
 
     expect($this->app['events']->hasListeners(Elcreator\aFinaSubscriptions\Withdrawal\Consents::RECORDED_EVENT))->toBeTrue()
-        ->and($registry->toolsFor('content'))->toHaveCount(4)
+        ->and($registry->toolsFor('content'))->toHaveCount(5)
         ->and($this->app['view']->exists('aFinaSubscriptions::manager.page'))->toBeTrue();
 });
 
@@ -269,4 +269,41 @@ it('shows a provider cancel never asked after a refund with a Retry that asks it
         ->and(DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed')
         ->and(collect(afsubMock()->subscriptionCalls)->where('method', 'cancel')->count())->toBe(1)
         ->and(afsubMock()->refunds)->toHaveCount(1);
+});
+
+it('refunds with the credits of the form and lets a manager decide credits a dashboard refund waits for', function () {
+    $uuid = afsubActive('silver-yearly', 'price_silver_y', 6900);
+    afsubAs(AFSUB_ADMIN);
+    $page = afsubGet(['member' => $uuid])->getContent();
+
+    expect($page)->toContain('name="revoke[downloads]"')->toContain('value="12"');
+
+    afsubPost('refund', ['subscription' => $uuid, 'reason' => 'Mistake', 'revoke' => ['downloads' => '3']]);
+
+    expect(DB::table('afsub_refunds')->value('revoke'))->toBe('{"downloads":3}');
+
+    $this->app = afsubBoot();
+    afsubViews($this->app);
+    $other = afsubActive('silver-yearly', 'price_silver_y', 6900);
+    afsubAt('2027-01-06 10:00:00');
+    afsubDashboardRefund('in_1', 3450);
+    afsubDeliver();
+    afsubAs(AFSUB_ADMIN);
+    $page = afsubGet(['member' => $other])->getContent();
+    $id = DB::table('afsub_revocations')->value('uuid');
+
+    expect($page)->toContain('Waits for your decision')->toContain('value="' . $id . '"')->toContain('value="6"');
+
+    $bad = afsubPost('revoke', ['subscription' => $other, 'revocation' => $id, 'revoke' => 'x']);
+    $done = afsubPost('revoke', ['subscription' => $other, 'revocation' => $id, 'revoke' => '6', 'reason' => 'Half refunded']);
+
+    expect($bad->getStatusCode())->toBe(422)
+        ->and($done->getStatusCode())->toBe(303)
+        ->and($done->headers->get('Location'))->toContain('notice=revoked')
+        ->and(DB::table('afsub_revocations')->first())->toMatchObject(['status' => 'decided', 'revoke' => 6, 'actor_id' => 'manager:7'])
+        ->and(afsubEvents('AllowanceRevoked'))->toHaveCount(1);
+
+    afsubAs(AFSUB_MEMBERSHIP_MANAGER);
+
+    expect(afsubPost('revoke', ['subscription' => $other, 'revocation' => $id, 'revoke' => '1'])->getStatusCode())->toBe(403);
 });
