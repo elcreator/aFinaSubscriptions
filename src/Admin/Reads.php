@@ -10,6 +10,7 @@ use Elcreator\aFinaSubscriptions\Mail\Recipients;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
+use Elcreator\aFinaSubscriptions\Privacy\ReasonReviews;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\Refunds\Revocations;
 use Elcreator\aFinaSubscriptions\Settings;
@@ -187,7 +188,7 @@ final class Reads
      *
      * @return array<string, mixed>
      */
-    public function health(int $days = self::EXPIRING_DAYS, ?string $environment = null): array
+    public function health(int $days = self::EXPIRING_DAYS, ?string $environment = null, int $reasonsPage = 1): array
     {
         $now = $this->clock->now();
         $until = Time::addDays($now, max(1, min(90, $days)));
@@ -216,7 +217,41 @@ final class Reads
             'erasure_requests' => array_map(fn ($row) => $this->summary($row), DB::table(SubscriptionStore::TABLE)
                 ->whereNotNull('erasure_requested_at')->whereNull('erased_at')->when($environment !== null, static fn ($q) => $q->where('environment', $environment))
                 ->orderBy('erasure_requested_at')->orderBy('id')->limit(self::PAGE_SIZE)->get()->all()),
+            'reason_reviews' => $this->reasonReviews(false, $environment, $reasonsPage),
         ];
+    }
+
+    /**
+     * Staff free-text reasons an erasure marked for review, oldest mark first, until an operator clears them, one page
+     * at a time. The count is of all (of the environment, when given); the text is read only for the module page.
+     *
+     * @return array{count: int, page: int, pages: int, items: list<array{location: string, id: int, subscription_id: int, marked_at: string, reason?: string}>}
+     */
+    public function reasonReviews(bool $withText = true, ?string $environment = null, int $page = 1): array
+    {
+        $query = static fn (string $table) => DB::table($table)->whereNotNull('reason_review_at')
+            ->when($environment !== null, static fn ($q) => $q->whereIn('subscription_id', DB::table(SubscriptionStore::TABLE)->select('id')->where('environment', $environment)));
+        $count = 0;
+
+        foreach (ReasonReviews::TABLES as $table) {
+            $count += $query($table)->count();
+        }
+
+        $pages = max(1, (int) ceil($count / self::PAGE_SIZE));
+        $page = max(1, min($pages, $page));
+        $items = [];
+
+        // Each table contributes at most the rows up to the end of the wanted page; the merge picks the page.
+        foreach (ReasonReviews::TABLES as $table) {
+            foreach ($query($table)->orderBy('reason_review_at')->orderBy('id')->limit($page * self::PAGE_SIZE)->get() as $row) {
+                $items[] = ['location' => $table, 'id' => (int) $row->id, 'subscription_id' => (int) $row->subscription_id, 'marked_at' => (string) $row->reason_review_at]
+                    + ($withText ? ['reason' => (string) $row->reason] : []);
+            }
+        }
+
+        usort($items, static fn (array $a, array $b): int => [$a['marked_at'], $a['location'], $a['id']] <=> [$b['marked_at'], $b['location'], $b['id']]);
+
+        return ['count' => $count, 'page' => $page, 'pages' => $pages, 'items' => array_slice($items, ($page - 1) * self::PAGE_SIZE, self::PAGE_SIZE)];
     }
 
     /**

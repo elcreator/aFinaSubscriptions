@@ -108,6 +108,74 @@ it('erases an ended subscription: the user is unlinked, the payment records stay
         ->and(afsubAsk('find'))->toBe([]);
 });
 
+/** An ended subscription of user 42 with a refund and a credit decision that carry a staff free-text reason. */
+function afsubWithReasons(): array
+{
+    $uuid = afsubEnded();
+    $id = (int) afsubRow($uuid)->id;
+    DB::table('afsub_refunds')->insert(['uuid' => 'r-1', 'subscription_id' => $id, 'period_id' => 9001, 'kind' => 'end_now', 'payment_id' => 'p', 'amount_minor' => 1,
+        'currency' => 'EUR', 'idempotency_key' => 'k', 'reason' => 'Ask Jane Doe', 'actor_id' => 'manager:7', 'status' => 'confirmed']);
+    DB::table('afsub_revocations')->insert(['uuid' => 'v-1', 'subscription_id' => $id, 'period_id' => 9001, 'allowance_id' => 'a', 'kind' => 'k', 'refund_id' => 'r',
+        'source' => 'manager', 'refunded_minor' => 1, 'proposed' => 1, 'status' => 'decided', 'reason' => 'Jane agreed', 'observed_at' => '2026-12-07T10:00:00.000Z']);
+
+    return [$uuid, $id, (int) DB::table('afsub_refunds')->where('uuid', 'r-1')->value('id'), (int) DB::table('afsub_revocations')->where('subscription_id', $id)->value('id')];
+}
+
+it('lists a refund and a credit decision reason for review and leaves their text unchanged when erasing', function () {
+    [$uuid, , $refund, $revocation] = afsubWithReasons();
+    $expected = [['location' => 'afsub_refunds', 'id' => $refund, 'reason' => SubjectData::STAFF_TEXT],
+        ['location' => 'afsub_revocations', 'id' => $revocation, 'reason' => SubjectData::STAFF_TEXT]];
+
+    $dry = afsubListen('erase');
+    $marksAfterDry = DB::table('afsub_refunds')->whereNotNull('reason_review_at')->count() + DB::table('afsub_revocations')->whereNotNull('reason_review_at')->count();
+    $answer = afsubListen('erase', false);
+
+    expect($dry['needs_review'])->toBe($expected)
+        ->and($marksAfterDry)->toBe(0)
+        ->and($answer['needs_review'])->toBe($expected)
+        ->and(afsubRow($uuid)->erased_at)->not->toBeNull()
+        ->and(DB::table('afsub_refunds')->where('id', $refund)->value('reason'))->toBe('Ask Jane Doe')
+        ->and(DB::table('afsub_revocations')->where('id', $revocation)->value('reason'))->toBe('Jane agreed');
+});
+
+it('keeps the free-text reasons marked on their rows after the erasure, for the module read and subscriptions.health', function () {
+    [, $id, $refund, $revocation] = afsubWithReasons();
+    $other = DB::table('afsub_refunds')->insertGetId(['uuid' => 'r-2', 'subscription_id' => $id + 100, 'period_id' => 9002, 'kind' => 'end_now', 'payment_id' => 'p2',
+        'amount_minor' => 1, 'currency' => 'EUR', 'idempotency_key' => 'k2', 'reason' => 'Someone else', 'actor_id' => 'manager:7', 'status' => 'confirmed']);
+
+    afsubErase();
+    $marked = DB::table('afsub_refunds')->where('id', $refund)->value('reason_review_at');
+    afsubErase();
+    $reads = $this->app->make(Elcreator\aFinaSubscriptions\Admin\Reads::class);
+    $health = $reads->health()['reason_reviews'];
+
+    expect($marked)->not->toBeNull()
+        ->and(DB::table('afsub_refunds')->where('id', $refund)->value('reason_review_at'))->toBe($marked)
+        ->and(DB::table('afsub_refunds')->where('id', $other)->value('reason_review_at'))->toBeNull()
+        ->and($health['count'])->toBe(2)
+        ->and(array_map(static fn (array $i): array => [$i['location'], $i['id'], $i['subscription_id']], $health['items']))
+        ->toBe([['afsub_refunds', $refund, $id], ['afsub_revocations', $revocation, $id]])
+        ->and(json_encode($health))->not->toContain('Jane')
+        ->and(array_column($reads->reasonReviews()['items'], 'reason'))->toBe(['Ask Jane Doe', 'Jane agreed']);
+});
+
+it('clears a marked reason and logs it, and refuses a row that is not marked', function () {
+    [, $id, $refund, $revocation] = afsubWithReasons();
+    afsubErase();
+    $reviews = $this->app->make(Elcreator\aFinaSubscriptions\Privacy\ReasonReviews::class);
+
+    $reviews->clear('afsub_refunds', $refund, 'manager:7');
+    $reviews->clear('afsub_revocations', $revocation, 'manager:7');
+
+    expect(DB::table('afsub_refunds')->where('id', $refund)->first())->toMatchObject(['reason' => '', 'reason_review_at' => null])
+        ->and(DB::table('afsub_revocations')->where('id', $revocation)->first())->toMatchObject(['reason' => null, 'reason_review_at' => null])
+        ->and(DB::table('afsub_history')->where('subscription_id', $id)->where('kind', 'reason_cleared')->orderBy('id')->get(['to', 'actor_id'])->map(fn ($r) => (array) $r)->all())
+        ->toBe([['to' => 'afsub_refunds:' . $refund, 'actor_id' => 'manager:7'], ['to' => 'afsub_revocations:' . $revocation, 'actor_id' => 'manager:7']])
+        ->and($this->app->make(Elcreator\aFinaSubscriptions\Admin\Reads::class)->health()['reason_reviews'])->toBe(['count' => 0, 'page' => 1, 'pages' => 1, 'items' => []])
+        ->and(afsubRefusal(fn () => $reviews->clear('afsub_refunds', $refund, 'manager:7')))->toBe('reason_not_marked')
+        ->and(afsubRefusal(fn () => $reviews->clear('afsub_history', 1, 'manager:7')))->toBe('reason_not_marked');
+});
+
 it('leaves a subscription that still bills for review and marks it, keeping the member level', function () {
     $uuid = afsubActive();
 
@@ -590,4 +658,26 @@ it('sends no claimed mail once its subscription is erased before it goes out', f
         ->and($mailer->sent)->toBe([])
         ->and(afsubRow($uuid)->erased_at)->not->toBeNull()
         ->and(DB::table('afsub_mails')->where('status', 'sent')->count())->toBe(0);
+});
+
+it('filters the reason reviews by environment and pages them', function () {
+    [, $id] = afsubWithReasons();
+    DB::table('afsub_refunds')->where('subscription_id', $id)->update(['reason_review_at' => '2026-12-01T10:00:00.000Z']);
+    DB::table('afsub_revocations')->where('subscription_id', $id)->update(['reason_review_at' => '2026-12-02T10:00:00.000Z']);
+    $env = (string) DB::table('afsub_subscriptions')->where('id', $id)->value('environment');
+    $otherEnv = $env === 'live' ? 'test' : 'live';
+    $reads = $this->app->make(Elcreator\aFinaSubscriptions\Admin\Reads::class);
+    $size = Elcreator\aFinaSubscriptions\Admin\Reads::PAGE_SIZE;
+    foreach (range(1, $size) as $n) {
+        DB::table('afsub_refunds')->insert(['uuid' => "rp-$n", 'subscription_id' => $id, 'period_id' => 9100 + $n, 'kind' => 'end_now', 'payment_id' => "pp$n", 'amount_minor' => 1,
+            'currency' => 'EUR', 'idempotency_key' => "kp$n", 'reason' => 'x', 'actor_id' => 'manager:7', 'status' => 'confirmed', 'reason_review_at' => '2026-12-03T10:00:00.000Z']);
+    }
+
+    $second = $reads->health(7, $env, 2)['reason_reviews'];
+
+    expect($reads->health(7, $otherEnv)['reason_reviews'])->toBe(['count' => 0, 'page' => 1, 'pages' => 1, 'items' => []])
+        ->and($reads->health(7, $env)['reason_reviews']['count'])->toBe($size + 2)
+        ->and($second)->toMatchArray(['count' => $size + 2, 'page' => 2, 'pages' => 2])
+        ->and(count($second['items']))->toBe(2)
+        ->and($reads->reasonReviews(true, null, 99)['page'])->toBe(2);
 });

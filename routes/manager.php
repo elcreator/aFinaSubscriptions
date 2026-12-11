@@ -14,3 +14,4 @@ Route::post('/refund', [ModuleController::class, 'refund'])->name('afsub.manager
 Route::post('/withdraw', [ModuleController::class, 'withdraw'])->name('afsub.manager.withdraw');
 Route::post('/retry', [ModuleController::class, 'retry'])->name('afsub.manager.retry');
 Route::post('/revoke', [ModuleController::class, 'revoke'])->name('afsub.manager.revoke');
+Route::post('/clear-reason', [ModuleController::class, 'clearReason'])->name('afsub.manager.clear_reason');

@@ -10,6 +10,7 @@ use Elcreator\aFinaSubscriptions\Mcp\Tools\RetryTool;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use EvolutionCMS\eMCP\Services\ToolRegistry;
 use EvolutionCMS\eMCP\Support\CallPermissions;
+use Illuminate\Support\Facades\DB;
 use Laravel\Mcp\Request;
 
 require_once dirname(__DIR__) . '/Support/McpStubs.php';
@@ -212,4 +213,18 @@ it('refunds with the credits decision of the agent, and decides a waiting one th
         ->and($done)->toMatchArray(['revoke' => 7, 'revision' => 1])
         ->and($again)->toBeTrue()
         ->and($refused)->toMatchArray(['refusal' => 'revocation_decided']);
+});
+
+it('lists the reasons an erasure marked for review in subscriptions.health, by id and without their text', function () {
+    $uuid = afsubActive();
+    $id = (int) afsubRow($uuid)->id;
+    DB::table('afsub_revocations')->insert(['uuid' => 'v-1', 'subscription_id' => $id, 'period_id' => 1, 'allowance_id' => 'a', 'kind' => 'k', 'refund_id' => 'r',
+        'source' => 'manager', 'refunded_minor' => 1, 'proposed' => 1, 'status' => 'decided', 'reason' => 'Jane agreed', 'observed_at' => '2026-12-07T10:00:00.000Z',
+        'reason_review_at' => '2026-12-11T10:00:00.000Z']);
+    $row = (int) DB::table('afsub_revocations')->value('id');
+
+    [$error, $health] = afsubCall(HealthTool::class);
+
+    expect($error)->toBeFalse()
+        ->and($health['reason_reviews'])->toBe(['count' => 1, 'page' => 1, 'pages' => 1, 'items' => [['location' => 'afsub_revocations', 'id' => $row, 'subscription_id' => $id, 'marked_at' => '2026-12-11T10:00:00.000Z']]]);
 });

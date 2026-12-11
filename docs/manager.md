@@ -1,9 +1,10 @@
 # Manager module, refunds and mails
 
-The module **Subscriptions** (under Modules) has three views:
+The module **Subscriptions** (under Modules) has four views:
 
 - **Plans:** each plan's level, interval, price, SKU, provider price id per environment (the aFina mapping `plan_price`, else `price_refs`), allowances and how many subscriptions give access through it.
 - **Subscribers:** linked subscriptions, newest first, filtered by status or user id: plan, status, period end, grace end and access end. A member appears by user id and a masked e-mail.
+- **Reasons to review:** staff free-text reasons that a data subject erasure marked for review, with the reason text and a button that clears it (needs `subscriptions_manage`; see [Data subjects](privacy.md)).
 - **Member:** one subscription: its state, the withdrawal window, its paid periods with their orders and refunds (aFina's and the provider's own), the credits decisions after refunds, the mails sent, and the history: checkout, paid periods, status and plan changes, failed attempts, refunds and the end of access.
 
 ### Permissions
@@ -11,7 +12,7 @@ The module **Subscriptions** (under Modules) has three views:
 | key | gives |
 |---|---|
 | `subscriptions_view` | the module |
-| `subscriptions_manage` | reserved for changes other than refunds |
+| `subscriptions_manage` | clearing a free-text reason marked for review after a data subject erasure |
 | `subscriptions_refund` | the refund and withdrawal forms; aFina's `afina_refund` is needed as well, and the forms are shown only with both |
 
 A migration registers the keys, gives the Administrator role all three, and adds the role **Membership manager**: `subscriptions_view`, aFina's `afina_view` (aFina's Payments and Deliveries), `exec_module` and the manager basics, and no refund key. aFina's `afina_refund` is never granted by this package: the site owner grants it.
