@@ -13,7 +13,8 @@ use Illuminate\Support\Facades\DB;
 /**
  * A member's level from subscriptions (afsub_members): the highest level paid for among their subscriptions that
  * give access, and whether that access hangs on a grace period. sync() publishes MembershipLevelChanged when either
- * changes, numbered by the member's own revision, in the caller's transaction.
+ * changes, or the plan or subscription that gives the level does (e.g. monthly to yearly of one level), numbered by
+ * the member's own revision, in the caller's transaction.
  *
  * The member row is the first lock of every write about a subscriber; subscription rows come after it.
  */
@@ -54,8 +55,18 @@ final class Members
     {
         [$level, $pastDue, $source] = $this->compute((string) $member->environment, (string) $member->local_user_id);
         $previous = $member->level === null ? null : (string) $member->level;
+        $plan = $source?->granted_plan_code;
+        $granting = $source?->uuid;
+        $same = $level === $previous && $pastDue === (bool) $member->past_due;
 
-        if ($level === $previous && $pastDue === (bool) $member->past_due) {
+        // A row from before the plan was stored only learns it: nothing changed for the member.
+        if ($same && $member->plan_code === null && $plan !== null) {
+            DB::table(self::TABLE)->where('id', $member->id)->update(['plan_code' => $plan, 'subscription_uuid' => $granting, 'updated_at' => Carbon::now()]);
+
+            return false;
+        }
+
+        if ($same && $plan === $member->plan_code && $granting === $member->subscription_uuid) {
             return false;
         }
 
@@ -67,7 +78,7 @@ final class Members
             'level' => $level,
             'previous_level' => $previous,
             'past_due' => $pastDue,
-            'reason' => $this->reason($previous, $level, $pastDue, $cause),
+            'reason' => $same ? MembershipContract::PLAN_CHANGED : $this->reason($previous, $level, $pastDue, $cause),
             'revision' => $revision,
             'changed_at' => $changedAt,
             'subscription_id' => $about?->uuid,
@@ -75,7 +86,8 @@ final class Members
             'access_until' => $source === null ? null : self::accessUntil($source),
         ], $causationId);
 
-        DB::table(self::TABLE)->where('id', $member->id)->update(['level' => $level, 'past_due' => $pastDue, 'revision' => $revision, 'updated_at' => Carbon::now()]);
+        DB::table(self::TABLE)->where('id', $member->id)->update(['level' => $level, 'past_due' => $pastDue, 'revision' => $revision,
+            'plan_code' => $plan, 'subscription_uuid' => $granting, 'updated_at' => Carbon::now()]);
         $this->publisher->publish($event);
 
         return true;
