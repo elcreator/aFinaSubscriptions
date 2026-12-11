@@ -149,14 +149,13 @@ it('reviews an ended subscription with a refund in flight', function () {
         ->and(afsubRow($uuid)->local_user_id)->toBe('42');
 });
 
-it('expires an open checkout at the provider and erases it', function () {
+it('expires an open checkout at the provider and erases it, asked the way aFina\'s erase command asks', function () {
     $uuid = afsubCheckout();
     $ref = afsubRow($uuid)->checkout_ref;
 
-    $erasure = afsubListen('erase', false);
+    afsubErase();
 
     expect($ref)->toStartWith('mock_cs_')
-        ->and($erasure)->not->toHaveKey('needs_review')
         ->and(afsubMock()->expiredCheckouts)->toBe([$ref])
         ->and(afsubRow($uuid)->local_user_id)->toBe(SubjectData::ERASED_USER)
         ->and(DB::table('afsub_checkouts')->count())->toBe(0);

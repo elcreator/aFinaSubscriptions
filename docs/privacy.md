@@ -44,7 +44,7 @@ Any other subscription is left unchanged and listed for review (see below).
 | `afsub_subscriptions` | `local_user_id` becomes `erased`, `intent_key` and `deadline_at` are cleared, `erased_at` and the aFina `erasure_id` are set | Unlinked, not deleted: the row still ties the provider's subscription to the payment records, and an event for it is refused (`erased`) instead of opening a new link |
 | `afsub_members` | Deleted, unless a subscription of the user in that environment is left for review | Derived state (level, past due); an ended subscription gives no level |
 | `afsub_checkouts` | Deleted, with the same exception | Holds only the open checkout of the user |
-| `afsub_checkout_calls` | Deleted | Provider checkout calls not settled yet; none is left once the subscription is erasable |
+| `afsub_checkout_calls` | Deleted | Provider checkout calls not settled yet; once the provider linked the subscription they no longer matter |
 | `afsub_consents` | `local_user_id` becomes `erased`; a confirmation not sent yet is not sent | The withdrawal consent is evidence for the contract; without the user it names no one |
 | `afsub_mails` | Mails not sent yet are deleted; `data` and `error` of the others are cleared | Nothing is mailed after the erasure; an error text may hold a recipient |
 | `afsub_history`, `afsub_refunds`, `afsub_revocations` | An `actor_id` of `member:<id>` becomes `member:erased`; managers' actor ids and their reasons stay | Records of what the shop did; a manager's reason is written by staff and should not name the member |
