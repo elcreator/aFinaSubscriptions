@@ -27,9 +27,15 @@ A subscription is erased only when nothing can bill or refund it any more:
 - its local status is `ended` and the provider reports it canceled (or never reported it);
 - no refund of it is open (`intent`, `requested`, `pending`, `unknown`) and no provider cancel is open or failed;
 - no credit decision after a refund is awaiting;
-- or it is a checkout that never reached the provider and can no longer be paid: its checkout expired and no provider
-  checkout call of it may still answer. A call is in flight from the checkout's start until its answer gives the
-  session's expiry (or a refusal); a call without such an answer counts as in flight for 60 minutes after it started.
+- or it is a checkout that never reached the provider and can no longer be paid: its checkout expired and every
+  provider checkout call of it is settled. A call is settled by an answer that gives the session's expiry or a refusal
+  (one such answer also settles the calls that already answered without one). A call whose answer was lost, or that
+  is still running, stays unsettled with no timeout, until the provider links the subscription or the session is
+  expired at the provider.
+
+Before it decides, the erasure asks the provider to expire the session of such a checkout that may still be paid,
+when the provider can (aFina's `RecurringPayments::expireCheckout()`) and the package knows the session from an
+answer. Only a confirmed expiry counts; a dry run expires nothing.
 
 Any other subscription is left unchanged and listed for review (see below).
 
@@ -38,6 +44,7 @@ Any other subscription is left unchanged and listed for review (see below).
 | `afsub_subscriptions` | `local_user_id` becomes `erased`, `intent_key` and `deadline_at` are cleared, `erased_at` and the aFina `erasure_id` are set | Unlinked, not deleted: the row still ties the provider's subscription to the payment records, and an event for it is refused (`erased`) instead of opening a new link |
 | `afsub_members` | Deleted, unless a subscription of the user in that environment is left for review | Derived state (level, past due); an ended subscription gives no level |
 | `afsub_checkouts` | Deleted, with the same exception | Holds only the open checkout of the user |
+| `afsub_checkout_calls` | Deleted | Provider checkout calls not settled yet; none is left once the subscription is erasable |
 | `afsub_consents` | `local_user_id` becomes `erased`; a confirmation not sent yet is not sent | The withdrawal consent is evidence for the contract; without the user it names no one |
 | `afsub_mails` | Mails not sent yet are deleted; `data` and `error` of the others are cleared | Nothing is mailed after the erasure; an error text may hold a recipient |
 | `afsub_history`, `afsub_refunds`, `afsub_revocations` | An `actor_id` of `member:<id>` becomes `member:erased`; managers' actor ids and their reasons stay | Records of what the shop did; a manager's reason is written by staff and should not name the member |
@@ -55,8 +62,9 @@ A refund of an erased subscription's payment is refused by the package's refund 
 refund the payment in aFina instead. A refund made elsewhere for such a period is skipped: no credits are taken back
 and no mail is sent. No mail of any kind, operator alerts included, is queued for an erased subscription.
 
-Every writer of a subscription's effects (state events, refunds, credit decisions, access ends, mails) takes the
-subscription's row lock and checks `erased_at` under it; the erasure holds the same lock while it decides. An effect
+Every writer of a subscription's effects (state events, refunds, credit decisions, access ends, mails queued or
+sent) takes the subscription's row lock and checks `erased_at` under it; the erasure holds the same lock while it
+decides. A mail holds that lock until the mailer returned, so an erasure waits for a mail that is going out. An effect
 therefore lands either before the erasure, which then sees it (and may leave the subscription for review), or not at
 all.
 

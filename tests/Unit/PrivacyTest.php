@@ -565,3 +565,30 @@ it('reviews a checkout answered without an expiry until the provider expires its
         ->and(DB::table('afsub_checkout_calls')->count())->toBe(0);
 });
 
+it('sends no claimed mail once its subscription is erased before it goes out', function () {
+    $this->app = afsubBoot(['mails' => ['enabled' => true, 'operator_email' => 'ops@example.test']]);
+    $mailer = new class implements Elcreator\aFinaSubscriptions\Mail\Mailer {
+        public array $sent = [];
+
+        public function send(string $to, string $subject, string $body): void
+        {
+            $this->sent[] = $to;
+        }
+    };
+    $this->app->instance(Elcreator\aFinaSubscriptions\Mail\Mailer::class, $mailer);
+    $uuid = afsubEnded();
+    $row = afsubRow($uuid);
+    DB::table('afsub_refunds')->insert(['uuid' => 'r-1', 'subscription_id' => $row->id, 'period_id' => DB::table('afsub_periods')->value('id'),
+        'kind' => 'end_now', 'payment_id' => 'pi_in_1', 'amount_minor' => 690, 'currency' => 'EUR', 'idempotency_key' => 'k', 'reason' => 'r',
+        'actor_id' => 'manager:1', 'status' => 'failed', 'ended_access_at' => '2027-01-06T09:00:00.000Z']);
+    $mails = $this->app->make(Elcreator\aFinaSubscriptions\Mail\Mails::class);
+    expect($mails->alertOperator())->toBe(1);
+    afsubEraseAfterSql('update "afsub_mails" set "attempts"');
+
+    $sent = $mails->deliver();
+
+    expect($sent)->toBe(0)
+        ->and($mailer->sent)->toBe([])
+        ->and(afsubRow($uuid)->erased_at)->not->toBeNull()
+        ->and(DB::table('afsub_mails')->where('status', 'sent')->count())->toBe(0);
+});
