@@ -84,8 +84,10 @@ The erasure:
   and a reason: `subscription_not_ended`, `provider_not_canceled`, `checkout_open`, `refund_open` or
   `credit_decision_awaiting`. The row content is never included.
   An erased subscription's free-text staff reasons are listed the same way, by their own table and row id, with the
-  reason `free_text_reason`; they do not hold the subscription back. Only the answer of the erasing run lists them (and
-  the dry run before it): once the subscription is erased it is no longer found.
+  reason `free_text_reason`; they do not hold the subscription back. The answer of the erasing run (and the dry run
+  before it) lists them, but aFina drops `needs_review`, and once the subscription is erased it is no longer found.
+  So the erasure also marks each such row itself with `reason_review_at`, and the mark stays until an operator clears it
+  (below).
 
 The operator decides: cancel the subscription at the provider (or refund and end it now) and erase again once it has
 ended, or keep it until its paid period ends and erase then. The next erasure of the same subject erases it and
@@ -94,6 +96,20 @@ clears the mark.
 aFina currently keeps only `package`, `locations`, `found`, `exported` and `erased` of a package's answer, so the
 command output does not show `needs_review`. After an erasure, `afina:subject:find` still finds the subject in this
 package while a subscription waits; the mark on the member page and in `subscriptions.health` names it.
+
+### Free-text reasons marked for review
+
+A refund's and a credit decision's reason is text a manager typed and may name the member. The erasure keeps the
+record and the text, and marks the row (`afsub_refunds.reason_review_at`, `afsub_revocations.reason_review_at`). A
+row marked by an earlier erasure keeps its first time. The marked rows are listed:
+
+- in `subscriptions.health` as `reason_reviews`: the count, and per row the table (`location`), the row id, the
+  subscription id and the time of the mark; never the text;
+- in the module's **Reasons to review** tab, with the text.
+
+The operator reads the text and, in the tab, clears it (`subscriptions_manage`): the reason is blanked, the mark is
+removed and the subscription's history gets a `reason_cleared` entry with the manager and the row. The record itself
+(amount, status, actor) stays.
 
 ## Timing
 

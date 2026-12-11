@@ -3,7 +3,7 @@
     reads are links and GET forms, the refund actions are POST forms with the session's CSRF token, shown only to a
     manager who may refund ($canRefund).
 
-    View data: $ui (Ui), $tab (plans, subscribers or member), $filters, $statuses, $data, $canRefund, $notice, $failure.
+    View data: $ui (Ui), $tab (plans, subscribers, reasons or member), $filters, $statuses, $data, $canRefund, $canManage, $notice, $failure.
 --}}
 <!DOCTYPE html>
 <html lang="en">
@@ -113,6 +113,32 @@
             @if($data['page'] > 1) <a href="{{ $ui->url(array_replace($filters, ['tab' => 'subscribers', 'page' => $data['page'] - 1])) }}">←</a> @endif
             @if($data['page'] < $data['pages']) <a href="{{ $ui->url(array_replace($filters, ['tab' => 'subscribers', 'page' => $data['page'] + 1])) }}">→</a> @endif
         </p>
+    @elseif($tab === 'reasons' && is_array($data))
+        <p class="as-muted">{{ $ui->t('ui_reasons_hint') }}</p>
+        <table>
+            <thead><tr><th>{{ $ui->t('ui_reasons_table') }}</th><th>{{ $ui->t('ui_reasons_marked') }}</th><th>{{ $ui->t('ui_reason') }}</th><th></th></tr></thead>
+            <tbody>
+            @forelse($data['items'] as $item)
+                <tr>
+                    <td>{{ $ui->t($item['location'] === 'afsub_refunds' ? 'ui_reasons_refund' : 'ui_reasons_revocation') }} #{{ $item['id'] }}
+                        <span class="as-muted">({{ $item['subscription_id'] }})</span></td>
+                    <td>{{ $ui->when($item['marked_at']) }}</td>
+                    <td>{{ $item['reason'] }}</td>
+                    <td>@if($canManage)
+                        <form method="post" action="{{ $ui->action('clear-reason') }}">
+                            <input type="hidden" name="_token" value="{{ $ui->csrf }}">
+                            <input type="hidden" name="table" value="{{ $item['location'] }}">
+                            <input type="hidden" name="id" value="{{ $item['id'] }}">
+                            <button type="submit" class="as-danger">{{ $ui->t('ui_reasons_clear') }}</button>
+                        </form>
+                    @endif</td>
+                </tr>
+            @empty
+                <tr><td colspan="4" class="as-muted">{{ $ui->t('ui_none') }}</td></tr>
+            @endforelse
+            </tbody>
+        </table>
+        <p class="as-muted">{{ $data['count'] }}</p>
     @elseif($tab === 'member' && is_array($data))
         <h2>#{{ $data['user_id'] }} <span class="as-muted">{{ $data['email'] ?? '' }}</span> · {{ $data['plan_title'] ?? $data['plan'] }}
             <span class="as-status as-status-{{ $data['status'] }}">{{ $ui->t('status_' . $data['status']) }}</span></h2>

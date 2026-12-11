@@ -322,3 +322,30 @@ it('marks a subscription whose erasure waits for it on the member page, and an e
     expect($waiting)->toContain('Erasure requested')->not->toContain('<th>Erased</th>')
         ->and($erased)->toContain('<th>Erased</th>')->not->toContain('Erasure requested');
 });
+
+it('lists the reasons marked for review on the module page and clears one for a manager who may manage', function () {
+    $uuid = afsubActive();
+    $id = (int) afsubRow($uuid)->id;
+    DB::table('afsub_revocations')->insert(['uuid' => 'v-1', 'subscription_id' => $id, 'period_id' => 1, 'allowance_id' => 'a', 'kind' => 'k', 'refund_id' => 'r',
+        'source' => 'manager', 'refunded_minor' => 1, 'proposed' => 1, 'status' => 'decided', 'reason' => 'Jane agreed', 'observed_at' => '2026-12-07T10:00:00.000Z',
+        'reason_review_at' => '2026-12-11T10:00:00.000Z']);
+    $row = (int) DB::table('afsub_revocations')->value('id');
+    afsubAs(AFSUB_MEMBERSHIP_MANAGER);
+
+    $viewer = afsubGet(['tab' => 'reasons']);
+    $denied = afsubPost('clearReason', ['table' => 'afsub_revocations', 'id' => (string) $row]);
+    afsubAs(AFSUB_ADMIN);
+    $manager = afsubGet(['tab' => 'reasons'])->getContent();
+    $cleared = afsubPost('clearReason', ['table' => 'afsub_revocations', 'id' => (string) $row]);
+    $again = afsubPost('clearReason', ['table' => 'afsub_revocations', 'id' => (string) $row]);
+
+    expect($viewer->getContent())->toContain('Jane agreed')->not->toContain('/clear-reason')
+        ->and($denied->getStatusCode())->toBe(403)
+        ->and(DB::table('afsub_revocations')->where('id', $row)->value('reason'))->toBeNull()
+        ->and($manager)->toContain('Jane agreed')->toContain('/modules/' . md5('aFinaSubscriptions') . '/clear-reason')
+        ->and($cleared->getStatusCode())->toBe(303)
+        ->and($cleared->headers->get('Location'))->toContain('notice=reason_cleared')
+        ->and(DB::table('afsub_history')->where('subscription_id', $id)->where('kind', 'reason_cleared')->value('actor_id'))->toBe('manager:7')
+        ->and($again->getStatusCode())->toBe(422)
+        ->and(afsubGet(['tab' => 'reasons'])->getContent())->not->toContain('Jane agreed');
+});

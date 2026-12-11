@@ -5,6 +5,7 @@ namespace Elcreator\aFinaSubscriptions\Manager;
 use Elcreator\aFinaSubscriptions\Admin\Reads;
 use Elcreator\aFinaSubscriptions\aFinaSubscriptionsServiceProvider;
 use Elcreator\aFinaSubscriptions\Plans\InvalidPlanConfig;
+use Elcreator\aFinaSubscriptions\Privacy\ReasonReviews;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\Refunds\Revocations;
 use Elcreator\aFinaSubscriptions\Security\Forbidden;
@@ -24,8 +25,8 @@ use Symfony\Component\HttpFoundation\Response;
  */
 final class ModuleController
 {
-    public const TABS = ['plans', 'subscribers'];
-    public const NOTICES = ['refunded', 'withdrawn', 'retried', 'cancel_failed', 'cancel_pending', 'revoked'];
+    public const TABS = ['plans', 'subscribers', 'reasons'];
+    public const NOTICES = ['refunded', 'withdrawn', 'retried', 'cancel_failed', 'cancel_pending', 'revoked', 'reason_cleared'];
 
     public function index(Request $request): Response
     {
@@ -76,6 +77,25 @@ final class ModuleController
         }
 
         return new RedirectResponse(self::moduleUrl($request) . '?' . http_build_query(['member' => $id, 'notice' => 'revoked']), 303, ['Cache-Control' => 'no-store']);
+    }
+
+    /** Blanks a free-text reason an erasure marked for review, once the operator has checked it. */
+    public function clearReason(Request $request): Response
+    {
+        $app = Container::getInstance();
+
+        try {
+            $gate = $app->make(Gate::class);
+            $gate->require(Permissions::MANAGE);
+            $id = self::field($request, 'id');
+            $app->make(ReasonReviews::class)->clear(self::field($request, 'table'), ctype_digit($id) ? (int) $id : 0, $gate->actorId('manager'));
+        } catch (Forbidden) {
+            return $this->page($request, ['tab' => 'reasons'], 'forbidden', 403);
+        } catch (SubscriptionRefused $e) {
+            return $this->page($request, ['tab' => 'reasons'], $e->refusal, 422);
+        }
+
+        return new RedirectResponse(self::moduleUrl($request) . '?' . http_build_query(['tab' => 'reasons', 'notice' => 'reason_cleared']), 303, ['Cache-Control' => 'no-store']);
     }
 
     /**
@@ -143,6 +163,7 @@ final class ModuleController
         try {
             $data = match ($tab) {
                 'plans' => $reads->plans(),
+                'reasons' => $reads->reasonReviews(),
                 'member' => $reads->member($member),
                 default => $reads->subscribers($filters),
             };
@@ -163,6 +184,7 @@ final class ModuleController
             'statuses' => Status::ALL,
             'data' => $data,
             'canRefund' => $gate->canRefund(),
+            'canManage' => $gate->can(Permissions::MANAGE),
             'notice' => $failure === null ? $notice : null,
             'failure' => $failure,
         ], $status);

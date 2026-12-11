@@ -10,6 +10,7 @@ use Elcreator\aFinaSubscriptions\Mail\Recipients;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
+use Elcreator\aFinaSubscriptions\Privacy\ReasonReviews;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\Refunds\Revocations;
 use Elcreator\aFinaSubscriptions\Settings;
@@ -216,7 +217,33 @@ final class Reads
             'erasure_requests' => array_map(fn ($row) => $this->summary($row), DB::table(SubscriptionStore::TABLE)
                 ->whereNotNull('erasure_requested_at')->whereNull('erased_at')->when($environment !== null, static fn ($q) => $q->where('environment', $environment))
                 ->orderBy('erasure_requested_at')->orderBy('id')->limit(self::PAGE_SIZE)->get()->all()),
+            'reason_reviews' => $this->reasonReviews(false),
         ];
+    }
+
+    /**
+     * Staff free-text reasons an erasure marked for review, oldest mark first, until an operator clears them. The count
+     * is of all; the text is read only for the module page.
+     *
+     * @return array{count: int, items: list<array{location: string, id: int, subscription_id: int, marked_at: string, reason?: string}>}
+     */
+    public function reasonReviews(bool $withText = true): array
+    {
+        $items = [];
+        $count = 0;
+
+        foreach (ReasonReviews::TABLES as $table) {
+            $count += DB::table($table)->whereNotNull('reason_review_at')->count();
+
+            foreach (DB::table($table)->whereNotNull('reason_review_at')->orderBy('reason_review_at')->orderBy('id')->limit(self::PAGE_SIZE)->get() as $row) {
+                $items[] = ['location' => $table, 'id' => (int) $row->id, 'subscription_id' => (int) $row->subscription_id, 'marked_at' => (string) $row->reason_review_at]
+                    + ($withText ? ['reason' => (string) $row->reason] : []);
+            }
+        }
+
+        usort($items, static fn (array $a, array $b): int => [$a['marked_at'], $a['location'], $a['id']] <=> [$b['marked_at'], $b['location'], $b['id']]);
+
+        return ['count' => $count, 'items' => array_slice($items, 0, self::PAGE_SIZE)];
     }
 
     /**

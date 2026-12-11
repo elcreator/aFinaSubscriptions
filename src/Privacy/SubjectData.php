@@ -36,9 +36,6 @@ final class SubjectData
     /** A free-text reason written by staff on a record that stays; it may name the member. */
     public const STAFF_TEXT = 'free_text_reason';
 
-    /** Tables with a staff-written free-text `reason`, left unchanged by an erasure. */
-    private const REASON_TABLES = [Refunds::TABLE, Revocations::TABLE];
-
     /** Tables linked to a subscription by `subscription_id`. */
     private const LINKED = [PeriodSettler::TABLE, PeriodSettler::GRANTS, Refunds::TABLE, Revocations::TABLE, Mails::TABLE, History::TABLE, Checkouts::CALLS];
 
@@ -171,7 +168,14 @@ final class SubjectData
                 $count += DB::table($table)->where('local_user_id', $userId)->whereNotIn('environment', array_keys($keep))->delete();
             }
 
-            return ['erased' => $count, 'needs_review' => [...$review, ...$this->staffText($erasable)]];
+            // The answer may not reach the operator, so the rows carry the mark themselves (ReasonReviews).
+            $text = $this->staffText($erasable);
+
+            foreach (ReasonReviews::TABLES as $table) {
+                ReasonReviews::mark($table, array_column(array_filter($text, static fn (array $item): bool => $item['location'] === $table), 'id'), $now);
+            }
+
+            return ['erased' => $count, 'needs_review' => [...$review, ...$text]];
         }, 3);
     }
 
@@ -185,7 +189,7 @@ final class SubjectData
     {
         $review = [];
 
-        foreach (self::REASON_TABLES as $table) {
+        foreach (ReasonReviews::TABLES as $table) {
             foreach (DB::table($table)->whereIn('subscription_id', $subscriptionIds)->whereNotNull('reason')->where('reason', '!=', '')->orderBy('id')->pluck('id') as $id) {
                 $review[] = ['location' => $table, 'id' => (int) $id, 'reason' => self::STAFF_TEXT];
             }
