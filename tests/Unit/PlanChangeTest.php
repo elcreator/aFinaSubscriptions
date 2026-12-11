@@ -44,3 +44,17 @@ it('fills the plan of a member stored before it was kept without publishing anyt
     expect(afsubEvents(MembershipContract::TYPE))->toHaveCount(1)
         ->and(afsubMember())->toMatchObject(['plan_code' => 'silver-monthly', 'subscription_uuid' => $uuid, 'revision' => 1]);
 });
+
+it('backfills the granting plan of members from before it was kept, so their first plan change is told', function () {
+    $uuid = afsubActive();
+    DB::table('afsub_members')->update(['plan_code' => null, 'subscription_uuid' => null]);
+
+    (require afsubPath('database/migrations/2026_12_11_000002_add_afsub_r03.php'))->up();
+
+    expect(afsubMember())->toMatchObject(['plan_code' => 'silver-monthly', 'subscription_uuid' => $uuid, 'revision' => 1]);
+
+    afsubYearlyPaid($uuid);
+
+    expect(afsubEvents(MembershipContract::TYPE))->toHaveCount(2)
+        ->and(afsubEvents(MembershipContract::TYPE)[1]->payload)->toMatchArray(['reason' => 'plan_changed', 'plan_code' => 'silver-yearly']);
+});

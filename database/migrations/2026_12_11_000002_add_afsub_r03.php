@@ -1,5 +1,8 @@
 <?php
 
+use Elcreator\aFinaSubscriptions\Members\Members;
+use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
+use Illuminate\Container\Container;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
@@ -14,6 +17,11 @@ return new class extends Migration
                 $table->string('plan_code', 64)->nullable();
                 $table->uuid('subscription_uuid')->nullable();
             });
+        }
+
+        // Members from before: their first same-level plan change must still be told. Needs the plan config.
+        if (Container::getInstance()->bound(PlanCatalog::class)) {
+            Container::getInstance()->make(Members::class)->backfillPlans();
         }
 
         if (!Schema::hasColumn('afsub_subscriptions', 'pending_update_ref')) {

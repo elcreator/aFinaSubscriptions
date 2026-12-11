@@ -45,6 +45,36 @@ final class Members
     }
 
     /**
+     * Stores the granting plan of members from before it was stored (R03 migration), so their first plan change
+     * after it is told. A member whose level no longer matches is left to sync().
+     *
+     * @return int members backfilled
+     */
+    public function backfillPlans(): int
+    {
+        $count = 0;
+
+        foreach (DB::table(self::TABLE)->whereNotNull('level')->whereNull('plan_code')->pluck('id') as $id) {
+            DB::transaction(function () use ($id, &$count) {
+                $member = DB::table(self::TABLE)->where('id', $id)->lockForUpdate()->first();
+
+                if ($member === null || $member->plan_code !== null) {
+                    return;
+                }
+
+                [$level, , $source] = $this->compute((string) $member->environment, (string) $member->local_user_id);
+
+                if ($source !== null && $level === $member->level) {
+                    $count += DB::table(self::TABLE)->where('id', $id)->update(['plan_code' => $source->granted_plan_code,
+                        'subscription_uuid' => $source->uuid, 'updated_at' => Carbon::now()]);
+                }
+            });
+        }
+
+        return $count;
+    }
+
+    /**
      * Recomputes the member locked as $member and publishes a change.
      *
      * @param string $changedAt provider time of the fact, or the deadline that passed
