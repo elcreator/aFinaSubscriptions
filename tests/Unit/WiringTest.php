@@ -204,7 +204,7 @@ it('registers module, command, consumers, MCP tools and consent listener when en
         ->and($app['events']->hasListeners(Elcreator\aFinaSubscriptions\Withdrawal\Consents::RECORDED_EVENT))->toBeTrue();
 });
 
-it('registers nothing in the core when switched off', function () {
+it('registers nothing in the core but the data-subject listener when switched off', function () {
     require_once dirname(__DIR__) . '/Support/McpStubs.php';
     $app = afsubBoot(['enabled' => false]);
     $app->instance(EvolutionCMS\eMCP\Services\ToolRegistry::class, $tools = new EvolutionCMS\eMCP\Services\ToolRegistry());
@@ -213,5 +213,7 @@ it('registers nothing in the core when switched off', function () {
     expect($app->modules)->toBe([])
         ->and($tools->toolsFor('content'))->toBe([])
         ->and($app->make(SubscriptionRegistry::class)->handledConsumers())->toBe([])
-        ->and($app['events']->hasListeners(Elcreator\aFinaSubscriptions\Withdrawal\Consents::RECORDED_EVENT))->toBeFalse();
+        ->and($app['events']->hasListeners(Elcreator\aFinaSubscriptions\Withdrawal\Consents::RECORDED_EVENT))->toBeFalse()
+        // Stored data stays subject to export and erasure.
+        ->and($app['events']->hasListeners(Elcreator\aFinaSubscriptions\Privacy\SubjectListener::EVENT))->toBeTrue();
 });

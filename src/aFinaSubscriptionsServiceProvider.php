@@ -27,6 +27,8 @@ use Elcreator\aFinaSubscriptions\Orders\PeriodOrders;
 use Elcreator\aFinaSubscriptions\Orders\PeriodRecords;
 use Elcreator\aFinaSubscriptions\Orders\UnavailablePeriodOrders;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
+use Elcreator\aFinaSubscriptions\Privacy\SubjectData;
+use Elcreator\aFinaSubscriptions\Privacy\SubjectListener;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
@@ -80,6 +82,12 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
         $this->app->singleton(Members::class);
         $this->app->singleton(Checkouts::class);
         $this->app->singleton(History::class);
+
+        // Stored subscriptions stay subject to export and erasure even while the package is switched off.
+        if ($this->app->bound('events')) {
+            $this->app->make('events')->listen(SubjectListener::EVENT, new SubjectListener(fn (): SubjectData => new SubjectData($this->app->make(Clock::class),
+                fn (string $userId, string $actor) => $this->app->make(Subscriptions::class)->expireCheckouts($userId, $actor))));
+        }
 
         if (!$this->app->bound(Mailer::class)) {
             $this->app->singleton(Mailer::class, EvoMailer::class);
@@ -187,7 +195,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadViewsFrom(dirname(__DIR__) . '/views', self::NAME);
 
-        // Off: nothing else reaches the core. This package registers no data-subject (erasure/export) listener.
+        // Off: nothing else reaches the core; only the data-subject listener of register() stays.
         if (!$this->app->make(Settings::class)->enabled) {
             return;
         }

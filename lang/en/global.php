@@ -43,6 +43,7 @@ return [
     'refused_refund_request_refused' => 'aFina did not take the withdrawal request; nothing was requested.',
     'refused_revoke_out_of_range' => 'Credits to take back must be a whole number from 0 to what is left of the allowance.',
     'refused_revocation_decided' => 'These credits were decided already.',
+    'refused_erased' => 'This subscription was erased for a data subject request. Refund its payment in aFina.',
     'refused_nothing_to_revoke' => 'No such credits decision.',
     'refused_refund_superseded' => 'Another attempt at this refund started meanwhile; reload the page to see its result.',
 
@@ -104,6 +105,9 @@ return [
     'ui_ended_at' => 'Ended',
     'ui_revoked_refunded' => 'refunded',
     'ui_revoked_withdrawn' => 'withdrawn',
+    'ui_erasure_requested' => 'Erasure requested',
+    'ui_erasure_requested_hint' => 'The member asked to erase their data while this subscription may still bill or has a refund open. Cancel it at the provider or let it end, then run the erasure again.',
+    'ui_erased_at' => 'Erased',
     'ui_withdrawal' => 'Withdrawal',
     'ui_withdrawal_open' => 'The withdrawal period runs until :until.',
     'ui_withdrawal_expired' => 'The withdrawal period ended on :until.',

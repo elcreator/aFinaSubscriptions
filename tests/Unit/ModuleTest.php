@@ -307,3 +307,18 @@ it('refunds with the credits of the form and lets a manager decide credits a das
 
     expect(afsubPost('revoke', ['subscription' => $other, 'revocation' => $id, 'revoke' => '1'])->getStatusCode())->toBe(403);
 });
+
+it('marks a subscription whose erasure waits for it on the member page, and an erased one', function () {
+    $uuid = afsubActive();
+    $data = new Elcreator\aFinaSubscriptions\Privacy\SubjectData(new Elcreator\aFinaSubscriptions\Support\SystemClock());
+    $data->erase('42', 'admin:1', 'Art. 17 request');
+    afsubAs(AFSUB_MEMBERSHIP_MANAGER);
+    $waiting = afsubGet(['member' => $uuid])->getContent();
+
+    DB::table('afsub_subscriptions')->update(['status' => 'ended', 'provider_status' => 'canceled']);
+    $data->erase('42', 'admin:1', 'Art. 17 request');
+    $erased = afsubGet(['member' => $uuid])->getContent();
+
+    expect($waiting)->toContain('Erasure requested')->not->toContain('<th>Erased</th>')
+        ->and($erased)->toContain('<th>Erased</th>')->not->toContain('Erasure requested');
+});

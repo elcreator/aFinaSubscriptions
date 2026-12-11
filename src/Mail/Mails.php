@@ -9,6 +9,8 @@ use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\Settings;
 use Elcreator\aFinaSubscriptions\State\Status;
+use Elcreator\aFinaSubscriptions\Subscriptions\ConcurrentChange;
+use Elcreator\aFinaSubscriptions\Subscriptions\ErasedMeanwhile;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Amount;
 use Elcreator\aFinaSubscriptions\Support\Clock;
@@ -86,11 +88,20 @@ final class Mails
             return false;
         }
 
-        $now = Carbon::now();
+        // Under the subscription lock, as the erasure that deletes pending mails: an erased subscription gets none.
+        return DB::transaction(function () use ($subscriptionId, $kind, $ref, $data): bool {
+            try {
+                $this->store->lockLive($subscriptionId);
+            } catch (ErasedMeanwhile|ConcurrentChange) {
+                return false;
+            }
 
-        return DB::table(self::TABLE)->insertOrIgnore(['subscription_id' => $subscriptionId, 'kind' => $kind, 'ref' => substr($ref, 0, 64),
-            'status' => self::PENDING, 'attempts' => 0, 'data' => $data === null ? null : json_encode($data, JSON_UNESCAPED_UNICODE),
-            'created_at' => $now, 'updated_at' => $now]) > 0;
+            $now = Carbon::now();
+
+            return DB::table(self::TABLE)->insertOrIgnore(['subscription_id' => $subscriptionId, 'kind' => $kind, 'ref' => substr($ref, 0, 64),
+                'status' => self::PENDING, 'attempts' => 0, 'data' => $data === null ? null : json_encode($data, JSON_UNESCAPED_UNICODE),
+                'created_at' => $now, 'updated_at' => $now]) > 0;
+        }, 3);
     }
 
     /** Whether mails of the kind go out: all mails on, and the members' or the operator's. */
@@ -153,7 +164,8 @@ final class Mails
 
         $count = 0;
         $failed = DB::table(Refunds::TABLE)->where(static fn ($q) => $q->where(static fn ($r) => $r->where('status', 'failed')->whereNotNull('ended_access_at'))
-            ->orWhereIn('provider_cancel', Refunds::CANCEL_FAILED))->lazyById(200);
+            ->orWhereIn('provider_cancel', Refunds::CANCEL_FAILED))
+            ->whereNotIn('subscription_id', DB::table(SubscriptionStore::TABLE)->select('id')->whereNotNull('erased_at'))->lazyById(200);
 
         foreach ($failed as $refund) {
             if ($count >= $limit) {
@@ -229,38 +241,51 @@ final class Mails
 
     private function send(object $mail, int $attempt): bool
     {
-        $row = $this->store->find((int) $mail->subscription_id);
-        $message = $row === null ? null : $this->compose($mail, $row);
-
-        if ($message === null) {
-            $this->finish($mail, self::SKIPPED, null);
-
-            return false;
-        }
-
-        try {
-            $to = in_array($mail->kind, self::OPERATOR, true) ? $this->operator()
-                : ($this->recipients)()->email((string) $row->environment, (string) $row->local_user_id);
-
-            if ($to === null) {
-                throw new MailNotSent('no_recipient');
+        // Under the subscription lock until the mailer returned: an erasure waits for a mail going out, and a mail
+        // claimed before an erasure that deleted it is not sent after it. Run once: a retry could send it twice.
+        return DB::transaction(function () use ($mail, $attempt): bool {
+            try {
+                $row = $this->store->lockLive((int) $mail->subscription_id);
+            } catch (ErasedMeanwhile|ConcurrentChange) {
+                $row = null;
             }
 
-            ($this->mailer)()->send($to, $message[0], $message[1]);
-        } catch (\Throwable $e) {
-            // Only a code or the exception class: a message may carry the address.
-            DB::table(self::TABLE)->where('id', $mail->id)->update([
-                'lease_until' => Time::addMinutes($this->clock->now(), min(self::MAX_BACKOFF_MINUTES, 2 ** min($attempt - 1, 10))),
-                'error' => substr($e instanceof MailNotSent ? $e->reason : $e::class, 0, 191),
-                'updated_at' => Carbon::now(),
-            ]);
+            if (!DB::table(self::TABLE)->where('id', $mail->id)->where('status', self::PENDING)->exists()) {
+                return false;
+            }
 
-            return false;
-        }
+            $message = $row === null ? null : $this->compose($mail, $row);
 
-        $this->finish($mail, self::SENT, $this->clock->now());
+            if ($message === null) {
+                $this->finish($mail, self::SKIPPED, null);
 
-        return true;
+                return false;
+            }
+
+            try {
+                $to = in_array($mail->kind, self::OPERATOR, true) ? $this->operator()
+                    : ($this->recipients)()->email((string) $row->environment, (string) $row->local_user_id);
+
+                if ($to === null) {
+                    throw new MailNotSent('no_recipient');
+                }
+
+                ($this->mailer)()->send($to, $message[0], $message[1]);
+            } catch (\Throwable $e) {
+                // Only a code or the exception class: a message may carry the address.
+                DB::table(self::TABLE)->where('id', $mail->id)->update([
+                    'lease_until' => Time::addMinutes($this->clock->now(), min(self::MAX_BACKOFF_MINUTES, 2 ** min($attempt - 1, 10))),
+                    'error' => substr($e instanceof MailNotSent ? $e->reason : $e::class, 0, 191),
+                    'updated_at' => Carbon::now(),
+                ]);
+
+                return false;
+            }
+
+            $this->finish($mail, self::SENT, $this->clock->now());
+
+            return true;
+        }, 1);
     }
 
     /**

@@ -7,6 +7,7 @@ use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFinaSubscriptions\Events\RevocationContract;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
+use Elcreator\aFinaSubscriptions\Subscriptions\ErasedMeanwhile;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionRefused;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Illuminate\Support\Facades\DB;
@@ -40,12 +41,13 @@ final class Revocations
      *
      * @param array<string, int>|null $decision
      * @return list<object> the rows of the refund
+     * @throws ErasedMeanwhile
      */
     public function observe(string $refundId, object $period, int $refundedMinor, string $source, ?array $decision, string $actor, string $reason,
         string $at): array
     {
         return DB::transaction(function () use ($refundId, $period, $refundedMinor, $source, $decision, $actor, $reason, $at) {
-            DB::table(SubscriptionStore::TABLE)->where('id', $period->subscription_id)->lockForUpdate()->first();
+            $this->store->lockLive((int) $period->subscription_id);
             $now = Carbon::now();
 
             foreach ($this->grants((int) $period->id) as $grant) {
@@ -93,7 +95,12 @@ final class Revocations
     {
         return DB::transaction(function () use ($uuid, $revoke, $actor, $reason, $at) {
             $found = DB::table(self::TABLE)->where('uuid', $uuid)->first() ?? throw new SubscriptionRefused('nothing_to_revoke');
-            DB::table(SubscriptionStore::TABLE)->where('id', $found->subscription_id)->lockForUpdate()->first();
+            try {
+                $this->store->lockLive((int) $found->subscription_id);
+            } catch (ErasedMeanwhile) {
+                throw new SubscriptionRefused('erased');
+            }
+
             $row = DB::table(self::TABLE)->where('id', $found->id)->first();
 
             if ($row->status !== self::AWAITING) {

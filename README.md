@@ -43,7 +43,7 @@ Every key is documented in [docs/configuration.md](docs/configuration.md) and `c
 
 ## Turning the package off
 
-Set `AFINASUBSCRIPTIONS_ENABLED=false` (config key `enabled`), for example on a staging copy of the site. The package then registers nothing in the core: no event consumers, no tick schedule or command, no Manager module, no MCP tools, no consent mail listener; checkout is refused. Migrations, the published config and language files stay. The package keeps no data-subject (erasure or export) listener of its own, so nothing of that kind is affected.
+Set `AFINASUBSCRIPTIONS_ENABLED=false` (config key `enabled`), for example on a staging copy of the site. The package then registers nothing in the core: no event consumers, no tick schedule or command, no Manager module, no MCP tools, no consent mail listener; checkout is refused. Migrations, the published config and language files stay. Only the data-subject listener stays registered: aFina's `afina:subject:find|export|erase` still find, export and erase the subscriptions the package stores (see [Data subjects](docs/privacy.md)).
 
 Events published while the package is off are not queued for it and do not arrive after it is switched on again. To stop only for a while, pause the package consumer in the Manager (Deliveries): the queue then keeps growing and is delivered after the resume.
 
@@ -55,6 +55,7 @@ Events published while the package is off are not queued for it and do not arriv
 - [Manager module, refunds and mails](docs/manager.md)
 - [MCP tools](docs/mcp.md)
 - [Events](docs/events.md)
+- [Data subjects: find, export, erase](docs/privacy.md)
 - [Scheduler](docs/scheduler.md)
 - [Tests](docs/development.md)
 - [Legal basis](docs/legal-basis.md)

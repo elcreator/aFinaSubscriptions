@@ -7,6 +7,8 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFinaSubscriptions\Mail\Mails;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
+use Elcreator\aFinaSubscriptions\Subscriptions\ErasedMeanwhile;
+use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Time;
 use Illuminate\Support\Facades\DB;
@@ -55,6 +57,10 @@ final class RefundEvents
             return ['skipped' => 'not_a_period'];
         }
 
+        if (self::erased($period)) {
+            return ['skipped' => 'erased'];
+        }
+
         $refundId = (string) $p['refund_id'];
         $own = DB::table(Refunds::TABLE)->where('refund_id', $refundId)->first();
 
@@ -77,8 +83,13 @@ final class RefundEvents
 
         $decision = $own?->revoke === null ? null : (array) json_decode((string) $own->revoke, true);
         $at = Time::canonical($p['refunded_at'] ?? null) ?? $event->occurred_at;
-        $rows = $this->revocations->observe($refundId, $period, (int) $p['amount_minor'], $own === null ? Revocations::OUTSIDE : Revocations::PACKAGE,
-            $decision, (string) ($own->actor_id ?? ''), (string) ($own->reason ?? ''), (string) $at);
+
+        try {
+            $rows = $this->revocations->observe($refundId, $period, (int) $p['amount_minor'], $own === null ? Revocations::OUTSIDE : Revocations::PACKAGE,
+                $decision, (string) ($own->actor_id ?? ''), (string) ($own->reason ?? ''), (string) $at);
+        } catch (ErasedMeanwhile) {
+            return ['skipped' => 'erased'];
+        }
 
         // The buyer hears of a refund this package sent; one of a request is told by its decision.
         if ($own !== null && !str_starts_with((string) $own->idempotency_key, self::REQUEST_KEY)) {
@@ -113,13 +124,21 @@ final class RefundEvents
             return ['skipped' => 'not_a_period'];
         }
 
+        if (self::erased($period)) {
+            return ['skipped' => 'erased'];
+        }
+
         $approved = $p['decision'] === 'approved';
         $receipt = [];
 
         // An approved withdrawal ends the contract: access ends and billing stops, once the kernel holds the money.
         if ($approved && $p['reason_code'] === 'withdrawal' && in_array($p['refund_status'] ?? null, Refunds::HELD, true)) {
-            $receipt['provider_cancel'] = $this->refunds()->approvedWithdrawal($period, (string) $p['request_id'], isset($p['refund_id']) ? (string) $p['refund_id'] : null,
-                (string) $p['refund_status'], (int) $p['amount_minor'], (string) ($p['decided_by'] ?? ''), $event->occurred_at);
+            try {
+                $receipt['provider_cancel'] = $this->refunds()->approvedWithdrawal($period, (string) $p['request_id'], isset($p['refund_id']) ? (string) $p['refund_id'] : null,
+                    (string) $p['refund_status'], (int) $p['amount_minor'], (string) ($p['decided_by'] ?? ''), $event->occurred_at);
+            } catch (ErasedMeanwhile) {
+                return ['skipped' => 'erased'];
+            }
         }
 
         // The provider refused the approved refund: no money goes back, so no mail says it does.
@@ -127,6 +146,7 @@ final class RefundEvents
             return ['skipped' => 'refund_failed'];
         }
 
+        // Queued under the subscription lock: false once erased.
         $queued = $this->mails->queue((int) $period->subscription_id, Mails::REFUND_DECIDED, (string) $p['request_id'], [
             'decision' => (string) $p['decision'],
             'amount_minor' => (int) $p['amount_minor'],
@@ -136,6 +156,12 @@ final class RefundEvents
         ]);
 
         return $receipt + ['mail' => $queued];
+    }
+
+    /** Its subscription was erased for a data subject: no credits to take back and no one to mail. */
+    private static function erased(object $period): bool
+    {
+        return DB::table(SubscriptionStore::TABLE)->where('id', $period->subscription_id)->whereNotNull('erased_at')->exists();
     }
 
     /**
