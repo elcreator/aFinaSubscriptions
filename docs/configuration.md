@@ -40,7 +40,7 @@ The tick (`afsub:tick`) and the consumers read the file when the application boo
 
 ## Options in `cms.settings.aFinaSubscriptions`
 
-Values outside the stated range are replaced by the default.
+A number outside its stated range is moved to the nearest limit: `withdrawal.retention_years = 0` keeps evidence for 1 year, `grace_days = 500` gives 90. A value that is not a number gets the default. In `mails.dunning_days`, days outside 0-90 are dropped. An unknown `tax.rate_bp` (not a whole number from 0 to 10000) means no rate. An unknown choice, such as `orders.writer`, or a malformed `orders.method_code`, URL or email gets the default. Long text is cut to its limit.
 
 ### Main
 
