@@ -89,7 +89,10 @@ return [
 
     // Mails to members, sent by the package through the site's mail settings (evo()->sendmail), each once.
     'mails' => [
+        // Off: no mail at all. member and operator switch the mails to members and the operator alerts apart.
         'enabled' => true,
+        'member' => true,
+        'operator' => true,
         // Days after the first failed renewal attempt on which the member is told to pay; after missed ticks only
         // the latest due day goes out. [] sends none.
         'dunning_days' => [0, 3],

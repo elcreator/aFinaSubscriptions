@@ -8,6 +8,7 @@ use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Finance\Refunds\RefundRequests;
 use Elcreator\aFina\Finance\Refunds\RefundQueries;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
@@ -130,13 +131,16 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             static fn () => $app->make(RefundQueries::class),
             static fn () => $app->make(RecurringPayments::class),
             static fn () => $app->make(ConnectionRepository::class),
+            static fn () => $app->make(RefundRequests::class),
+            $app->make(Consents::class),
         ));
         $this->app->singleton(Revocations::class, static function ($app) {
             Outbox::assertJoins($app->make(EventPublisher::class));
 
             return new Revocations($app->make(SubscriptionStore::class), $app->make(EventPublisher::class));
         });
-        $this->app->singleton(RefundEvents::class, static fn ($app) => new RefundEvents($app->make(Revocations::class), $app->make(Clock::class)));
+        $this->app->singleton(RefundEvents::class, static fn ($app) => new RefundEvents($app->make(Revocations::class), $app->make(Clock::class),
+            $app->make(Mails::class), static fn () => $app->make(Refunds::class), (int) $app['config']->get('cms.settings.aFina.finance.refund_bank_days', 10)));
         $this->app->singleton(Reads::class, static fn ($app) => new Reads(
             $app->make(PlanCatalog::class),
             $app->make(PriceRefs::class),
@@ -214,7 +218,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
      */
     public static function listenForConsents(Container $app): void
     {
-        if (!$app->make(Settings::class)->mailsEnabled || !$app->bound('events')) {
+        if (!$app->make(Mails::class)->enabled(Mails::CONSENT) || !$app->bound('events')) {
             return;
         }
 

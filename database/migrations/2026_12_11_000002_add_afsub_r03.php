@@ -30,6 +30,13 @@ return new class extends Migration
             });
         }
 
+        if (!Schema::hasColumn('afsub_mails', 'data')) {
+            Schema::table('afsub_mails', function (Blueprint $table) {
+                // What a refund mail tells (amounts, codes, the manager's reason), JSON; no address.
+                $table->string('data', 1024)->nullable();
+            });
+        }
+
         if (!Schema::hasTable('afsub_revocations')) {
             Schema::create('afsub_revocations', function (Blueprint $table) {
                 $table->id();
@@ -62,6 +69,12 @@ return new class extends Migration
     public function down(): void
     {
         Schema::dropIfExists('afsub_revocations');
+
+        if (Schema::hasColumn('afsub_mails', 'data')) {
+            Schema::table('afsub_mails', function (Blueprint $table) {
+                $table->dropColumn('data');
+            });
+        }
 
         if (Schema::hasColumn('afsub_refunds', 'revoke')) {
             Schema::table('afsub_refunds', function (Blueprint $table) {

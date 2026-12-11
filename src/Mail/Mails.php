@@ -27,6 +27,10 @@ use Illuminate\Support\Facades\DB;
  *   cancel after a resume is confirmed again.
  * - `consent`: the confirmation of the withdrawal consent on a durable medium (LB-SK-CONSUMER-17-12-B), sent when R01's
  *   outbox fires `aFinaSubscriptions.ConsentRecorded`; ref `consent`.
+ * - `refunded`: a refund this package sent was confirmed: the amount, full or partial, when the bank usually credits
+ *   it, that access ended and the credits taken back; ref the aFina refund id. Not for a refund of a request.
+ * - `refund_decided`: a refund request of this package was decided: approved with the amount and the bank delay (not
+ *   when the provider refused the refund), or rejected with the manager's reason; ref the request id.
  * - `refund_failed`, `cancel_failed`: to the operator, not the member. A refund that failed after it ended access, or
  *   a provider cancel that did not go through; ref `<refund id>#<attempt>`, so each failed attempt is told once.
  *
@@ -43,6 +47,8 @@ final class Mails
     public const CONSENT = 'consent';
     public const REFUND_FAILED = 'refund_failed';
     public const CANCEL_FAILED = 'cancel_failed';
+    public const REFUNDED = 'refunded';
+    public const REFUND_DECIDED = 'refund_decided';
     /** Mails to the operator: the address of the settings or the site's sender, never the member. */
     public const OPERATOR = [self::REFUND_FAILED, self::CANCEL_FAILED];
 
@@ -68,23 +74,34 @@ final class Mails
     ) {
     }
 
-    /** Makes a mail due once; a repeat of the same subscription, kind and ref adds nothing. */
-    public function queue(int $subscriptionId, string $kind, string $ref): bool
+    /**
+     * Makes a mail due once; a repeat of the same subscription, kind and ref adds nothing.
+     *
+     * @param array<string, scalar|null>|null $data what the mail tells, kept with it
+     */
+    public function queue(int $subscriptionId, string $kind, string $ref, ?array $data = null): bool
     {
-        if (!$this->settings->mailsEnabled) {
+        if (!$this->enabled($kind)) {
             return false;
         }
 
         $now = Carbon::now();
 
         return DB::table(self::TABLE)->insertOrIgnore(['subscription_id' => $subscriptionId, 'kind' => $kind, 'ref' => substr($ref, 0, 64),
-            'status' => self::PENDING, 'attempts' => 0, 'created_at' => $now, 'updated_at' => $now]) > 0;
+            'status' => self::PENDING, 'attempts' => 0, 'data' => $data === null ? null : json_encode($data, JSON_UNESCAPED_UNICODE),
+            'created_at' => $now, 'updated_at' => $now]) > 0;
+    }
+
+    /** Whether mails of the kind go out: all mails on, and the members' or the operator's. */
+    public function enabled(string $kind): bool
+    {
+        return $this->settings->mailsEnabled && (in_array($kind, self::OPERATOR, true) ? $this->settings->operatorMails : $this->settings->memberMails);
     }
 
     /** Queues the dunning mails that fell due; from the tick. @return int mails queued */
     public function schedule(int $limit = 100): int
     {
-        if (!$this->settings->mailsEnabled || $this->settings->dunningDays === []) {
+        if (!$this->enabled(self::DUNNING) || $this->settings->dunningDays === []) {
             return 0;
         }
 
@@ -129,7 +146,7 @@ final class Mails
      */
     public function alertOperator(int $limit = 100): int
     {
-        if (!$this->settings->mailsEnabled) {
+        if (!$this->enabled(self::REFUND_FAILED)) {
             return 0;
         }
 
@@ -321,9 +338,51 @@ final class Mails
 
                 return [self::text('mail_' . $mail->kind . '_subject', $operator), self::text('mail_' . $mail->kind . '_body', $operator)];
 
+            case self::REFUNDED:
+                $data = (array) json_decode((string) $mail->data, true);
+                $refund = ['site' => $replace['site'], 'plan' => $replace['plan'], 'amount' => self::money((int) ($data['amount_minor'] ?? 0), (string) ($data['currency'] ?? '')),
+                    'bank' => self::bankDelay((int) ($data['bank_days'] ?? 0))];
+                $body = self::text(($data['full'] ?? false) ? 'mail_refunded_body_full' : 'mail_refunded_body_partial', $refund);
+
+                if ($row->revoked_at !== null) {
+                    $body .= "\n\n" . self::text('mail_refunded_access', ['ended_at' => self::shown($row->revoked_at)]);
+                }
+
+                foreach ((array) ($data['credits'] ?? []) as $kind => $units) {
+                    $body .= "\n" . self::text('mail_refunded_credits', ['count' => (int) $units, 'kind' => (string) $kind]);
+                }
+
+                return [self::text('mail_refunded_subject', $refund), $body];
+
+            case self::REFUND_DECIDED:
+                $data = (array) json_decode((string) $mail->data, true);
+                $decided = ['site' => $replace['site'], 'plan' => $replace['plan'], 'amount' => self::money((int) ($data['amount_minor'] ?? 0), (string) ($data['currency'] ?? '')),
+                    'bank' => self::bankDelay((int) ($data['bank_days'] ?? 0)), 'reason' => (string) ($data['reason'] ?? '')];
+                $approved = ($data['decision'] ?? null) === 'approved';
+
+                return [self::text($approved ? 'mail_refund_approved_subject' : 'mail_refund_rejected_subject', $decided),
+                    self::text($approved ? 'mail_refund_approved_body' : 'mail_refund_rejected_body', $decided)];
+
             default:
                 return null;
         }
+    }
+
+    /** When the bank usually credits a refund, worded by aFina (refund_bank_delay) where its lines are loaded. */
+    private static function bankDelay(int $days): string
+    {
+        if ($days <= 0) {
+            return '';
+        }
+
+        $kernel = (string) Container::getInstance()->make('translator')->get('aFina::global.refund_bank_delay', ['days' => $days]);
+
+        return $kernel !== 'aFina::global.refund_bank_delay' ? $kernel : self::text('mail_refund_bank_delay', ['days' => $days]);
+    }
+
+    private static function money(int $minor, string $currency): string
+    {
+        return number_format($minor / 100, 2, '.', '') . ' ' . $currency;
     }
 
     /** The operator's address: the package setting, else the site's sender. */

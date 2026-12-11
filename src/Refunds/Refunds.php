@@ -10,6 +10,8 @@ use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Finance\Refunds\RefundRequests;
+use Elcreator\aFina\Payments\RefundRequestException;
 use Elcreator\aFina\Finance\Refunds\RefundInstruction;
 use Elcreator\aFina\Finance\Refunds\RefundQueries;
 use Elcreator\aFina\Finance\Refunds\RefundRefusedException;
@@ -23,6 +25,7 @@ use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Time;
 use Elcreator\aFinaSubscriptions\Ticker;
+use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
 use Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -92,6 +95,7 @@ final class Refunds
      * @param \Closure(): RefundQueries $queries
      * @param \Closure(): RecurringPayments $recurring
      * @param \Closure(): ConnectionRepository $connections
+     * @param (\Closure(): RefundRequests)|null $requests
      */
     public function __construct(
         private SubscriptionStore $store,
@@ -103,7 +107,107 @@ final class Refunds
         private \Closure $queries,
         private \Closure $recurring,
         private \Closure $connections,
+        private ?\Closure $requests = null,
+        private ?Consents $consents = null,
     ) {
+    }
+
+    /**
+     * The member's own withdrawal in the service-mode window (LB-SK-CONSUMER-20A), declared now on the site: becomes an
+     * aFina refund request (K51d, `withdrawal`) of the pro-rata rest of the first period, which a manager decides. Nothing
+     * is refunded and access stays until then; an approval ends access (approvedWithdrawal()). A repeat returns the same
+     * request.
+     *
+     * @return array{request_id: string, status: string, amount_minor: int, currency: string}
+     * @throws SubscriptionRefused
+     */
+    public function requestWithdrawal(string $subscriptionId, int $userId): array
+    {
+        $row = $this->store->findByUuid($subscriptionId);
+
+        if ($row === null || (string) $row->local_user_id !== (string) $userId || $this->requests === null) {
+            throw new SubscriptionRefused('not_found');
+        }
+
+        $withdrawnAt = $this->clock->now();
+        $state = $this->window->state($subscriptionId, $withdrawnAt);
+
+        if (($state['mode'] ?? null) === 'content') {
+            throw new SubscriptionRefused('withdrawal_waived');
+        }
+
+        $due = $this->window->proRata($subscriptionId, $withdrawnAt) ?? throw new SubscriptionRefused('withdrawal_closed');
+        $period = DB::table(PeriodSettler::TABLE)->where('uuid', $due['period_id'])->first() ?? throw new SubscriptionRefused('nothing_to_refund');
+        $amount = max(0, min((int) $due['refund_minor'], (int) $period->amount_minor) - $this->held($period));
+
+        if ($amount === 0 || $period->status !== PeriodSettler::ALLOCATED) {
+            throw new SubscriptionRefused('nothing_to_refund');
+        }
+
+        $consent = $this->consents?->forSubscription((int) $row->id);
+        // References and flags only: the kernel shows note and evidence to managers.
+        $evidence = array_filter([
+            'withdrawn_at' => $withdrawnAt,
+            'subscription' => (string) $row->uuid,
+            'period' => (string) $period->uuid,
+            'consent_mode' => $consent['mode'] ?? null,
+            'consent_text_version' => $consent['text_version'] ?? null,
+            'consent_accepted_at' => $consent['accepted_at'] ?? null,
+            // The checkout box asked for access at once and acknowledged losing the right once fully provided.
+            'waiver_acknowledged' => $consent !== null,
+            'pro_rata_charge_minor' => (int) $due['charge_minor'],
+        ], static fn ($v) => $v !== null);
+
+        try {
+            $request = ($this->requests)()->create((string) $period->payment_id, $amount, 'withdrawal', 'customer', RefundEvents::SOURCE,
+                'withdrawal:' . $row->uuid, 'Withdrawal of subscription ' . $row->uuid . ' (aFinaSubscriptions)', $evidence);
+        } catch (RefundRequestException $e) {
+            throw new SubscriptionRefused('refund_request_refused', $e->reason);
+        }
+
+        return ['request_id' => $request->id, 'status' => $request->status, 'amount_minor' => $request->amountMinor, 'currency' => $request->currency];
+    }
+
+    /**
+     * A manager approved the member's withdrawal request and the kernel sent its refund: access ends now, the refund is
+     * recorded as this period's withdrawal (key of the request) and the provider is asked to cancel; the tick asks again
+     * if this stops in between. A period with a refund recorded already only ends access.
+     *
+     * @return string the provider cancel state
+     */
+    public function approvedWithdrawal(object $period, string $requestId, ?string $refundId, string $refundStatus, int $amountMinor, string $decidedBy,
+        string $at): string
+    {
+        $row = $this->store->find((int) $period->subscription_id) ?? throw new SubscriptionRefused('not_found');
+        $actor = substr('refund_request:' . $decidedBy, 0, 64);
+        DB::table(self::TABLE)->insertOrIgnore([
+            'uuid' => (string) Str::uuid(),
+            'subscription_id' => $row->id,
+            'period_id' => $period->id,
+            'kind' => self::WITHDRAWAL,
+            'payment_id' => (string) $period->payment_id,
+            'due_minor' => $amountMinor,
+            'amount_minor' => $amountMinor,
+            'currency' => (string) $period->currency,
+            'attempt' => 1,
+            'idempotency_key' => RefundEvents::REQUEST_KEY . $requestId,
+            'reason' => 'Refund request ' . $requestId,
+            'actor_id' => $actor,
+            'status' => $refundStatus,
+            'refund_id' => $refundId,
+            'created_at' => Carbon::now(),
+            'updated_at' => Carbon::now(),
+        ]);
+        $refund = DB::table(self::TABLE)->where('period_id', $period->id)->first();
+        $row = $this->applier->revoke((int) $row->id, $at, 'withdrawn', $actor);
+
+        if ($refund->idempotency_key !== RefundEvents::REQUEST_KEY . $requestId) {
+            return (string) $refund->provider_cancel;
+        }
+
+        DB::table(self::TABLE)->where('id', $refund->id)->whereNull('ended_access_at')->update(['ended_access_at' => (string) $row->revoked_at]);
+
+        return $this->cancel($row, DB::table(self::TABLE)->where('id', $refund->id)->first(), $actor);
     }
 
     /**
