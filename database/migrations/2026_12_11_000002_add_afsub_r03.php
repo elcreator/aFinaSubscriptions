@@ -1,10 +1,12 @@
 <?php
 
 use Elcreator\aFinaSubscriptions\Members\Members;
+use Elcreator\aFinaSubscriptions\Plans\InvalidPlanConfig;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Illuminate\Container\Container;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /** R03: the plan a member's level comes from, the upgrade waiting for its payment, credit revocations. */
@@ -19,9 +21,14 @@ return new class extends Migration
             });
         }
 
-        // Members from before: their first same-level plan change must still be told. Needs the plan config.
-        if (Container::getInstance()->bound(PlanCatalog::class)) {
-            Container::getInstance()->make(Members::class)->backfillPlans();
+        // Members from before: their first same-level plan change must still be told. Needs a valid plan config; without
+        // one the rows learn their plan at their next sync instead.
+        if (Container::getInstance()->bound(PlanCatalog::class)
+            && DB::table('afsub_members')->whereNotNull('level')->whereNull('plan_code')->exists()) {
+            try {
+                Container::getInstance()->make(Members::class)->backfillPlans();
+            } catch (InvalidPlanConfig) {
+            }
         }
 
         if (!Schema::hasColumn('afsub_subscriptions', 'pending_update_ref')) {

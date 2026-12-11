@@ -58,3 +58,15 @@ it('backfills the granting plan of members from before it was kept, so their fir
     expect(afsubEvents(MembershipContract::TYPE))->toHaveCount(2)
         ->and(afsubEvents(MembershipContract::TYPE)[1]->payload)->toMatchArray(['reason' => 'plan_changed', 'plan_code' => 'silver-yearly']);
 });
+
+it('leaves the backfill to the next sync when the plan config is invalid, without failing the migration', function () {
+    afsubActive();
+    DB::table('afsub_members')->update(['plan_code' => null, 'subscription_uuid' => null]);
+    $this->app->forgetInstance(\Elcreator\aFinaSubscriptions\Members\Members::class);
+    $this->app->singleton(\Elcreator\aFinaSubscriptions\Plans\PlanCatalog::class,
+        static fn () => \Elcreator\aFinaSubscriptions\Plans\PlanCatalog::fromConfig(['silver'], ['broken' => []]));
+
+    (require afsubPath('database/migrations/2026_12_11_000002_add_afsub_r03.php'))->up();
+
+    expect(afsubMember())->toMatchObject(['plan_code' => null, 'level' => 'silver']);
+});
