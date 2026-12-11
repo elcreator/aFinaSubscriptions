@@ -9,6 +9,7 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Payments\PaymentContract;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\Events\RefundRequestEvents;
+use Elcreator\aFinaSubscriptions\Refunds\PeriodNotRecordedYet;
 use Elcreator\aFinaSubscriptions\Refunds\RefundEvents;
 use Elcreator\aFinaSubscriptions\Refunds\RefundNotLinkedYet;
 use Illuminate\Contracts\Config\Repository as Config;
@@ -21,6 +22,7 @@ final class RefundEventsSubscriber implements EventSubscriberInterface
 {
     public const VERSION = 'v1';
     public const TYPES = [PaymentContract::REFUNDED, RefundRequestEvents::DECIDED];
+    public const AWAITING_PERIOD = 'AWAITING_SUBSCRIPTION_PERIOD';
 
     /** Ids, amounts and codes only: no customer data. */
     public const MINIMISATION = [
@@ -86,6 +88,8 @@ final class RefundEventsSubscriber implements EventSubscriberInterface
             return DeliveryOutcome::succeeded($event->event_type === PaymentContract::REFUNDED ? $events->refunded($event) : $events->decided($event));
         } catch (RefundNotLinkedYet $e) {
             return DeliveryOutcome::retry($e->getMessage(), 60);
+        } catch (PeriodNotRecordedYet $e) {
+            return DeliveryOutcome::park(self::AWAITING_PERIOD, $e->getMessage(), []);
         }
     }
 }

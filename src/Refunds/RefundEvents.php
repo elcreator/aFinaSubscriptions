@@ -44,6 +44,7 @@ final class RefundEvents
     /**
      * @return array<string, mixed> receipt
      * @throws RefundNotLinkedYet the package's own refund of the period has no kernel id yet: deliver again later
+     * @throws PeriodNotRecordedYet a subscription payment whose period is not recorded or linked yet: deliver again later
      */
     public function refunded(IntegrationEvent $event): array
     {
@@ -126,17 +127,29 @@ final class RefundEvents
         return $receipt + ['mail' => $queued];
     }
 
-    /** The accepted period a refund event is about: by the subscription invoice, else by the aFina payment. */
+    /**
+     * The linked period a refund event is about: by the subscription invoice, else by the aFina payment.
+     *
+     * @throws PeriodNotRecordedYet
+     */
     private function period(IntegrationEvent $event): ?object
     {
         $p = $event->payload;
-        $query = static fn () => DB::table(PeriodSettler::TABLE)->whereNotNull('subscription_id');
+        $query = static fn () => DB::table(PeriodSettler::TABLE);
+        $invoice = is_string($p['invoice_ref'] ?? null) && $p['invoice_ref'] !== '' ? $p['invoice_ref'] : null;
         $period = null;
 
-        if (is_string($p['invoice_ref'] ?? null) && $p['invoice_ref'] !== '' && $event->connection_id !== null) {
-            $period = $query()->where('connection_id', $event->connection_id)->where('invoice_ref', $p['invoice_ref'])->first();
+        if ($invoice !== null && $event->connection_id !== null) {
+            $period = $query()->where('connection_id', $event->connection_id)->where('invoice_ref', $invoice)->first();
         }
 
-        return $period ?? $query()->where('payment_id', (string) $p['payment_id'])->first();
+        $period ??= $query()->where('payment_id', (string) $p['payment_id'])->first();
+
+        // The kernel names the invoice only for a subscription payment; the subscription consumer may not have got to it.
+        if (($period === null && $invoice !== null) || ($period !== null && $period->subscription_id === null && $period->status === PeriodSettler::UNLINKED)) {
+            throw new PeriodNotRecordedYet('The subscription period of payment ' . $p['payment_id'] . ' is not recorded yet.');
+        }
+
+        return $period?->subscription_id === null ? null : $period;
     }
 }

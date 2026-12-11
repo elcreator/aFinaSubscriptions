@@ -115,14 +115,42 @@ it('waits for the kernel id of its own refund before counting a refund of the pe
     expect(DB::table('afsub_revocations')->first())->toMatchObject(['status' => 'awaiting', 'source' => 'outside', 'proposed' => 12]);
 });
 
-it('skips refunds of payments that are no period of this package', function () {
+it('skips refunds of payments that are no subscription payment', function () {
     afsubYearly();
     afsubAt('2027-01-06 10:00:00');
+    DB::table('afina_subscription_invoices')->update(['payment_id' => null]);
     afsubDashboardRefund('in_1', 100);
     DB::table('afsub_periods')->update(['payment_id' => 'other', 'invoice_ref' => 'other']);
     afsubDeliver();
 
-    expect(DB::table('afsub_revocations')->count())->toBe(0);
+    expect(DB::table('afsub_revocations')->count())->toBe(0)
+        ->and(DB::table('afina_deliveries')->where('consumer_id', 'afinasubscriptions/test/refunds.v1')->value('status'))->toBe('succeeded');
+});
+
+it('parks a refund of a subscription payment until its period is recorded and linked', function () {
+    afsubYearly();
+    afsubAt('2027-01-06 10:00:00');
+    $period = (array) afsubPeriod('in_1');
+    afsubDashboardRefund('in_1', 6900);
+    DB::table('afsub_periods')->update(['invoice_ref' => 'held', 'payment_id' => 'held']);
+    afsubDeliver();
+
+    $delivery = static fn () => DB::table('afina_deliveries')->where('consumer_id', 'afinasubscriptions/test/refunds.v1')->first();
+    expect(DB::table('afsub_revocations')->count())->toBe(0)
+        ->and($delivery()->status)->toBe('parked');
+
+    // Recorded but not linked to a subscription yet: still waits.
+    DB::table('afsub_periods')->update(['invoice_ref' => $period['invoice_ref'], 'payment_id' => $period['payment_id'], 'subscription_id' => null, 'status' => 'unlinked']);
+    afsubAt('2027-01-06 10:05:00');
+    afsubDeliver();
+    expect($delivery()->status)->toBe('parked');
+
+    DB::table('afsub_periods')->update(['subscription_id' => $period['subscription_id'], 'status' => $period['status']]);
+    afsubAt('2027-01-06 10:30:00');
+    afsubDeliver();
+
+    expect($delivery()->status)->toBe('succeeded')
+        ->and(DB::table('afsub_revocations')->first())->toMatchObject(['status' => 'awaiting', 'source' => 'outside']);
 });
 
 it('checks the AllowanceRevoked contract', function () {
