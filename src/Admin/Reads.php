@@ -157,6 +157,7 @@ final class Reads
             'cancel_at_period_end' => (bool) $row->cancel_at_period_end,
             'pending_plan' => $row->pending_plan_code,
             'pending_effective_at' => $row->pending_effective_at,
+            'pending_upgrade' => $row->pending_update_plan_code,
             'past_due_since' => $row->past_due_since,
             'revoked_at' => $row->revoked_at,
             'revoke_reason' => $row->revoke_reason,

@@ -132,7 +132,7 @@ it('lists the subscriptions of a user without provider references', function () 
 
     expect($list)->toBe([[
         'id' => $uuid, 'plan' => 'silver-monthly', 'level' => 'silver', 'status' => 'active', 'current_period_end' => AFSUB_PERIOD_END,
-        'cancel_at_period_end' => false, 'pending_plan' => null, 'pending_effective_at' => null, 'grace_until' => null, 'ended_at' => null,
+        'cancel_at_period_end' => false, 'pending_plan' => null, 'pending_effective_at' => null, 'pending_upgrade' => null, 'grace_until' => null, 'ended_at' => null,
     ]])->and(json_encode($list))->not->toContain('sub_1')->and(afsubSubscriptions()->forUser('live', 42))->toBe([]);
 });
 

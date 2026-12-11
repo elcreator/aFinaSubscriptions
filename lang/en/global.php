@@ -25,6 +25,7 @@ return [
     'refused_unknown_current_plan' => 'The current plan is not offered any more; contact us to change it.',
     'refused_currency_mismatch' => 'This plan is billed in another currency.',
     'refused_same_plan' => 'This is your current plan.',
+    'refused_upgrade_pending' => 'Your upgrade waits for its payment. Pay that invoice before changing the plan again.',
     'refused_already_canceled' => 'This subscription is already canceled.',
     'refused_not_cancelable' => 'This subscription cannot be canceled now.',
     'refused_not_canceled' => 'This subscription is not canceled.',

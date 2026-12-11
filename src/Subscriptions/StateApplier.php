@@ -84,6 +84,9 @@ final class StateApplier
             $plan = $this->prices->planFor((string) $p['price_ref'], $connectionId, $environment);
             $pending = is_array($p['pending_change'] ?? null) ? $p['pending_change'] : null;
             $pendingPlan = $pending === null ? null : $this->prices->planFor((string) $pending['price_ref'], $connectionId, $environment);
+            // An upgrade the provider applies only once its prorated invoice is paid (K51b); until then the old price bills.
+            $update = is_array($p['pending_update'] ?? null) ? $p['pending_update'] : null;
+            $updatePlan = $update === null ? null : $this->prices->planFor((string) $update['price_ref'], $connectionId, $environment);
             [$pastDueSince, $graceUntil, $failing] = $this->grace($row, $status, (string) $p['observed_at']);
             $linking = $row->subscription_ref === null;
             $previousPlan = $row->plan_code;
@@ -100,6 +103,8 @@ final class StateApplier
                 'pending_price_ref' => $pending['price_ref'] ?? null,
                 'pending_effective_at' => Time::canonical($pending['effective_at'] ?? null),
                 'pending_plan_code' => $pendingPlan?->code,
+                'pending_update_ref' => $update === null ? null : (string) $update['invoice_id'],
+                'pending_update_plan_code' => $updatePlan?->code,
                 'failing_since' => $failing,
                 'past_due_since' => $pastDueSince,
                 'grace_until' => $graceUntil,
@@ -207,6 +212,13 @@ final class StateApplier
             $member = $this->members->lock((string) $found->environment, (string) $found->local_user_id);
             $row = $this->store->lock((int) $found->id);
             $failedAt = (string) $p['failed_at'];
+
+            // An unpaid upgrade top-up leaves the paid plan billing: no grace window, no dunning, only the history.
+            if (($p['billing_reason'] ?? null) === 'update') {
+                $this->history->record((int) $row->id, $failedAt, History::FAILED, null, 'update');
+
+                return ['skipped' => 'update_invoice'];
+            }
 
             // A failure of an invoice paid since, or older than the last payment, starts no grace window.
             if ($row->last_paid_at !== null && strcmp($failedAt, (string) $row->last_paid_at) <= 0) {
