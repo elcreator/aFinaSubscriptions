@@ -152,6 +152,7 @@ return [
     'ui_credits_confirm' => 'Confirm',
 
     'remedy_minimisation' => 'Remove the minimisation policy configured for this consumer id, or allow every member of SubscriptionContract::MINIMISATION, then redeliver.',
+    'remedy_minimisation_refunds' => 'Remove the minimisation policy configured for this consumer id, or allow every member of RefundEventsSubscriber::MINIMISATION, then redeliver.',
     'remedy_config' => 'Fix the levels and plans in the aFinaSubscriptions config (every problem is in the error), then redeliver.',
 
     // Mails to members. :site is the site name, :plan the plan title, :account the account page (config mails.account_url).

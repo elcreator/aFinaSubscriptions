@@ -94,7 +94,7 @@ it('switches mails to members and operator alerts apart', function () {
     expect(Container::getInstance()->make(Mails::class)->enabled(Mails::REFUNDED))->toBeFalse();
 });
 
-it('turns the member\'s withdrawal into a refund request with the waiver evidence, once, and refunds nothing until a manager decides', function () {
+it('turns the member\'s withdrawal into a refund request with the consent and waiver evidence, once, and refunds nothing until a manager decides', function () {
     $uuid = afsubActive();
     afsubAt('2026-12-08 10:00:00');
     $refunds = Container::getInstance()->make(Refunds::class);
@@ -108,16 +108,50 @@ it('turns the member\'s withdrawal into a refund request with the waiver evidenc
         ->and($first)->toMatchArray(['status' => 'requested', 'currency' => 'EUR'])
         ->and($first['amount_minor'])->toBeGreaterThan(0)->toBeLessThan(690)
         ->and($stored)->toMatchObject(['reason_code' => 'withdrawal', 'requested_by' => 'customer', 'source' => 'afinasubscriptions', 'request_key' => 'withdrawal:' . $uuid])
-        ->and($evidence)->toMatchArray(['waiver_acknowledged' => true, 'consent_mode' => 'service', 'consent_text_version' => '2026-12',
+        ->and($evidence)->toMatchArray(['waiver_acknowledged' => false, 'immediate_start_requested' => true, 'consent_mode' => 'service', 'consent_text_version' => '2026-12',
             'withdrawn_at' => '2026-12-08T10:00:00.000Z', 'subscription' => $uuid])
         ->and(json_encode($evidence))->not->toContain('@')
         ->and(afsubMock()->refunds)->toBe([])
         ->and(afsubRow($uuid)->status)->toBe('active')
         ->and(afsubRefusal(fn () => $refunds->requestWithdrawal($uuid, 43)))->toBe('not_found');
 
+    // A repeat a day later, when the pro-rata amount is lower, still returns the request filed first.
+    afsubAt('2026-12-09 10:00:00');
+
+    expect($refunds->requestWithdrawal($uuid, 42))->toBe($first);
+
+    $this->app = afsubBoot();
+    $other = afsubActive();
     afsubAt('2026-12-30 10:00:00');
 
-    expect(afsubRefusal(fn () => $refunds->requestWithdrawal($uuid, 42)))->toBe('withdrawal_closed');
+    expect(afsubRefusal(fn () => Container::getInstance()->make(Refunds::class)->requestWithdrawal($other, 42)))->toBe('withdrawal_closed');
+});
+
+it('mails nothing and keeps access when the provider refuses the refund of an approved withdrawal', function () {
+    $uuid = afsubActive();
+    afsubAt('2026-12-08 10:00:00');
+    $request = Container::getInstance()->make(Refunds::class)->requestWithdrawal($uuid, 42);
+    afsubAdmin();
+    afsubMock()->nextRefund = Elcreator\aFina\Finance\Data\OutcomeStatus::REJECTED;
+    Container::getInstance()->make(RefundRequests::class)->approve($request['request_id'], 'manager:1', null, 'Withdrawal accepted');
+    afsubDeliver();
+    afsubSendMails();
+
+    expect(afsubEvents('RefundRequestDecided')[0]->payload['refund_status'] ?? null)->toBe('failed')
+        ->and(afsubRow($uuid)->status)->toBe('active')
+        ->and(DB::table('afsub_refunds')->count())->toBe(0)
+        ->and($this->mailer->sent)->toBe([]);
+});
+
+it('refuses credits beyond the period\'s allowance or of a kind it has not before anything is refunded', function () {
+    $uuid = afsubActive('silver-yearly', 'price_silver_y', 6900);
+    afsubAdmin();
+    $refunds = Container::getInstance()->make(Refunds::class);
+
+    expect(afsubRefusal(fn () => $refunds->endNow($uuid, 'Mistake', 'manager', ['downloads' => 13])))->toBe('revoke_out_of_range')
+        ->and(afsubRefusal(fn () => $refunds->endNow($uuid, 'Mistake', 'manager', ['uploads' => 1])))->toBe('revoke_out_of_range')
+        ->and(afsubMock()->refunds)->toBe([])
+        ->and(afsubRow($uuid)->status)->toBe('active');
 });
 
 it('ends access, stops billing and tells the buyer once a manager approves the withdrawal request', function () {

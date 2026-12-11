@@ -68,8 +68,14 @@ final class Revocations
 
             if ($decision !== null) {
                 foreach ($this->forRefund($refundId) as $row) {
-                    if ($row->status === self::AWAITING) {
+                    if ($row->status !== self::AWAITING) {
+                        continue;
+                    }
+
+                    try {
                         $this->decideRow($row, (int) ($decision[$row->kind] ?? $row->proposed), $actor, $reason, $at);
+                    } catch (SubscriptionRefused) {
+                        // Another decision took part of it meanwhile: this one waits for the manager instead.
                     }
                 }
             }
@@ -124,6 +130,15 @@ final class Revocations
     public function forRefund(string $refundId): array
     {
         return DB::table(self::TABLE)->where('refund_id', $refundId)->orderBy('id')->get()->all();
+    }
+
+    /** What is left to take back of a period's allowance of $kind after the decisions so far; null without such a grant. */
+    public static function left(int $periodId, string $kind): ?int
+    {
+        $grant = DB::table(PeriodSettler::GRANTS)->where('period_id', $periodId)->where('kind', $kind)->first();
+
+        return $grant === null ? null : (int) $grant->quantity - (int) DB::table(self::TABLE)->where('allowance_id', $grant->allowance_id)
+            ->where('status', self::DECIDED)->sum('revoke');
     }
 
     public function awaitingCount(): int

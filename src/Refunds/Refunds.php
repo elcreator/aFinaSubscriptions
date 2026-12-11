@@ -129,6 +129,14 @@ final class Refunds
             throw new SubscriptionRefused('not_found');
         }
 
+        $key = 'withdrawal:' . $row->uuid;
+        // A repeat returns the request filed first: its amount, counted from an earlier time, would differ now.
+        $filed = ($this->requests)()->findByKey(RefundEvents::SOURCE, $key);
+
+        if ($filed !== null) {
+            return ['request_id' => $filed->id, 'status' => $filed->status, 'amount_minor' => $filed->amountMinor, 'currency' => $filed->currency];
+        }
+
         $withdrawnAt = $this->clock->now();
         $state = $this->window->state($subscriptionId, $withdrawnAt);
 
@@ -153,14 +161,15 @@ final class Refunds
             'consent_mode' => $consent['mode'] ?? null,
             'consent_text_version' => $consent['text_version'] ?? null,
             'consent_accepted_at' => $consent['accepted_at'] ?? null,
-            // The checkout box asked for access at once and acknowledged losing the right once fully provided.
-            'waiver_acknowledged' => $consent !== null,
+            // The service box asks for access at once; only the content box waives the right (never filed: refused above).
+            'immediate_start_requested' => $consent !== null,
+            'waiver_acknowledged' => ($consent['mode'] ?? null) === 'content',
             'pro_rata_charge_minor' => (int) $due['charge_minor'],
         ], static fn ($v) => $v !== null);
 
         try {
             $request = ($this->requests)()->create((string) $period->payment_id, $amount, 'withdrawal', 'customer', RefundEvents::SOURCE,
-                'withdrawal:' . $row->uuid, 'Withdrawal of subscription ' . $row->uuid . ' (aFinaSubscriptions)', $evidence);
+                $key, 'Withdrawal of subscription ' . $row->uuid . ' (aFinaSubscriptions)', $evidence);
         } catch (RefundRequestException $e) {
             throw new SubscriptionRefused('refund_request_refused', $e->reason);
         }
@@ -228,7 +237,7 @@ final class Refunds
             ->where('amount_minor', '>', 0)->orderByRaw('coalesce(period_start, paid_at) desc')->orderByDesc('id')->first()
             ?? throw new SubscriptionRefused('nothing_to_refund');
 
-        return $this->run($row, $period, self::END_NOW, (int) $period->amount_minor, $reason, $this->gate->actorId($channel), null, self::credits($revoke));
+        return $this->run($row, $period, self::END_NOW, (int) $period->amount_minor, $reason, $this->gate->actorId($channel), null, self::credits($revoke, $period));
     }
 
     /**
@@ -257,7 +266,7 @@ final class Refunds
         $due = $this->window->proRata($subscriptionId, $withdrawnAt) ?? throw new SubscriptionRefused('withdrawal_closed');
         $period = DB::table(PeriodSettler::TABLE)->where('uuid', $due['period_id'])->first() ?? throw new SubscriptionRefused('nothing_to_refund');
 
-        return $this->run($row, $period, self::WITHDRAWAL, (int) $due['refund_minor'], $reason, $this->gate->actorId($channel), $withdrawnAt, self::credits($revoke));
+        return $this->run($row, $period, self::WITHDRAWAL, (int) $due['refund_minor'], $reason, $this->gate->actorId($channel), $withdrawnAt, self::credits($revoke, $period));
     }
 
     /**
@@ -725,12 +734,13 @@ final class Refunds
     }
 
     /**
-     * The manager's credits decision as stored: kind => units from 0 to 1000, or null to decide once the refund is confirmed.
+     * The manager's credits decision as stored: kind => units from 0 to what is left of the period's allowance of that
+     * kind, or null to decide once the refund is confirmed. Checked before anything is refunded.
      *
      * @param array<string, mixed>|null $revoke
      * @throws SubscriptionRefused
      */
-    private static function credits(?array $revoke): ?string
+    private static function credits(?array $revoke, object $period): ?string
     {
         if ($revoke === null) {
             return null;
@@ -739,8 +749,9 @@ final class Refunds
         $clean = [];
 
         foreach ($revoke as $kind => $units) {
-            if (!is_string($kind) || !preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/D', $kind) || filter_var($units, FILTER_VALIDATE_INT) === false
-                || (int) $units < 0 || (int) $units > 1000) {
+            $left = is_string($kind) ? Revocations::left((int) $period->id, $kind) : null;
+
+            if ($left === null || filter_var($units, FILTER_VALIDATE_INT) === false || (int) $units < 0 || (int) $units > $left) {
                 throw new SubscriptionRefused('revoke_out_of_range');
             }
 

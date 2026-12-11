@@ -59,7 +59,7 @@ final class RefundEvents
 
         if ($own === null && DB::table(Refunds::TABLE)->where('period_id', $period->id)->whereNull('refund_id')
             ->whereIn('status', [Refunds::INTENT, RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN])
-            ->where('updated_at', '>', Carbon::parse(Time::addMinutes($this->clock->now(), -self::LINK_WAIT_MINUTES)))->exists()) {
+            ->where('updated_at', '>', Carbon::now()->subMinutes(self::LINK_WAIT_MINUTES))->exists()) {
             throw new RefundNotLinkedYet("The package refund of period {$period->uuid} has no aFina refund id yet.");
         }
 

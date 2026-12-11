@@ -72,7 +72,7 @@ final class RefundEventsSubscriber implements EventSubscriberInterface
         foreach (self::NEEDS[$event->event_type] as $member) {
             if (!array_key_exists($member, $event->payload)) {
                 throw new PermanentIntegrationException("MINIMISATION_POLICY_MISSING: {$event->event_type} lacks {$member}.",
-                    'aFinaSubscriptions::global.remedy_minimisation');
+                    'aFinaSubscriptions::global.remedy_minimisation_refunds');
             }
         }
 
