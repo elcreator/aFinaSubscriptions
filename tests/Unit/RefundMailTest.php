@@ -176,6 +176,20 @@ it('ends access, stops billing and tells the buyer once a manager approves the w
         ->and($this->mailer->sent[0]['body'])->toContain(number_format($request['amount_minor'] / 100, 2) . ' EUR')->toContain('within 10 business days');
 });
 
+it('fails visibly on an approved decision a minimisation policy stripped of the refund status, and passes a rejected one without it', function () {
+    $subscriber = $this->app->make(Elcreator\aFina\Events\SubscriptionRegistry::class)->subscriber('afinasubscriptions/test/refunds.v1');
+    $event = static fn (array $payload) => new Elcreator\aFina\Events\IntegrationEvent(Elcreator\aFina\Events\IntegrationEvent::newId(),
+        Elcreator\aFina\Finance\Events\RefundRequestEvents::DECIDED, 1, 'afina', 'refund_request', 'rq_1', null, '2026-12-08T10:00:00.000Z',
+        '2026-12-08T10:00:00.000Z', Elcreator\aFina\Events\IntegrationEvent::newId(), null, $payload + ['request_id' => 'rq_1', 'payment_id' => 'pay_none',
+            'amount_minor' => 100, 'currency' => 'EUR', 'reason_code' => 'withdrawal', 'source' => 'afinasubscriptions', 'environment' => 'test']);
+
+    $error = afsubCaught(fn () => $subscriber->handle($event(['decision' => 'approved', 'refund_id' => 're_1'])));
+
+    expect($error)->toBeInstanceOf(Elcreator\aFina\Delivery\PermanentIntegrationException::class)
+        ->and($error->getMessage())->toContain('lacks refund_status')
+        ->and($subscriber->handle($event(['decision' => 'rejected']))->receipt)->toBe(['skipped' => 'not_a_period']);
+});
+
 it('tells the buyer the manager\'s reason when the withdrawal request is rejected, and keeps access', function () {
     $uuid = afsubActive();
     afsubAt('2026-12-08 10:00:00');

@@ -71,7 +71,14 @@ final class RefundEventsSubscriber implements EventSubscriberInterface
             return DeliveryOutcome::succeeded(['skipped' => 'not_handled']);
         }
 
-        foreach (self::NEEDS[$event->event_type] as $member) {
+        $needs = self::NEEDS[$event->event_type];
+
+        // An approved decision without them would mail the approval but skip the withdrawal's revoke and cancel.
+        if ($event->event_type === RefundRequestEvents::DECIDED && ($event->payload['decision'] ?? null) === 'approved') {
+            $needs = [...$needs, 'refund_id', 'refund_status'];
+        }
+
+        foreach ($needs as $member) {
             if (!array_key_exists($member, $event->payload)) {
                 throw new PermanentIntegrationException("MINIMISATION_POLICY_MISSING: {$event->event_type} lacks {$member}.",
                     'aFinaSubscriptions::global.remedy_minimisation_refunds');
