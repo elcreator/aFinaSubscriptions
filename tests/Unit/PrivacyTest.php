@@ -299,3 +299,99 @@ it('answers for its data while the package is switched off', function () {
         ->and(afsubErase()[0]['erased'])->toBe(1)
         ->and(DB::table('afsub_subscriptions')->value('local_user_id'))->toBe(SubjectData::ERASED_USER);
 });
+
+/** Erases user 42 once, right after the next query whose SQL contains $needle has run. */
+function afsubEraseAfterSql(string $needle): void
+{
+    $armed = true;
+    DB::connection()->listen(static function ($query) use (&$armed, $needle) {
+        if ($armed && str_contains($query->sql, $needle)) {
+            $armed = false;
+            afsubErase();
+        }
+    });
+}
+
+/** A refund request decision of the kernel about the ended subscription's paid period, delivered straight to the package. */
+function afsubDecision(array $payload): Elcreator\aFina\Events\IntegrationEvent
+{
+    return Elcreator\aFina\Events\IntegrationEvent::fromArray(['event_type' => 'RefundRequestDecided', 'payload' => $payload + ['request_id' => 'rq-1',
+        'payment_id' => (string) afsubPeriod('in_1')->payment_id, 'amount_minor' => 690, 'currency' => 'EUR', 'source' => 'afinasubscriptions',
+        'decided_by' => 'manager:1']] + afsubEvents()[0]->toArray());
+}
+
+it('takes back no credits and mails nothing for a refund event whose subscription is erased after the check', function () {
+    $uuid = afsubEnded();
+    $events = count(afsubEvents());
+    afsubEraseAfterSql('select exists(select * from "afsub_subscriptions"');
+
+    afsubDashboardRefund('in_1', 300, 're_dash_9');
+    afsubDeliver();
+
+    expect(afsubRow($uuid)->erased_at)->not->toBeNull()
+        ->and(DB::table('afsub_revocations')->count())->toBe(0)
+        ->and(DB::table('afsub_mails')->where('status', 'pending')->count())->toBe(0)
+        ->and(collect(afsubEvents())->slice($events)->filter(fn ($e) => ($e->payload['local_user_id'] ?? null) !== null)->all())->toBe([]);
+});
+
+it('ends no access and records no refund for an approved withdrawal whose subscription is erased before the lock', function () {
+    $uuid = afsubEnded();
+    afsubEraseAfterRead('id');
+
+    $receipt = $this->app->make(Elcreator\aFinaSubscriptions\Refunds\RefundEvents::class)->decided(afsubDecision(['decision' => 'approved',
+        'reason_code' => 'withdrawal', 'refund_status' => 'confirmed', 'refund_id' => 're_rq_1']));
+
+    expect($receipt)->toBe(['skipped' => 'erased'])
+        ->and(afsubRow($uuid))->toMatchObject(['local_user_id' => SubjectData::ERASED_USER, 'revoked_at' => null])
+        ->and(DB::table('afsub_refunds')->count())->toBe(0)
+        ->and(DB::table('afsub_members')->count())->toBe(0)
+        ->and(DB::table('afsub_mails')->where('status', 'pending')->count())->toBe(0);
+});
+
+it('queues no decision mail for a subscription erased after the check', function () {
+    $uuid = afsubEnded();
+    afsubEraseAfterSql('select exists(select * from "afsub_subscriptions"');
+
+    $receipt = $this->app->make(Elcreator\aFinaSubscriptions\Refunds\RefundEvents::class)->decided(afsubDecision(['decision' => 'rejected',
+        'reason_code' => 'other', 'reason' => 'Outside the window']));
+
+    expect($receipt)->toBe(['mail' => false])
+        ->and(afsubRow($uuid)->erased_at)->not->toBeNull()
+        ->and(DB::table('afsub_mails')->count())->toBe(0);
+});
+
+it('queues no operator alert again for a failed refund of an erased subscription', function () {
+    $uuid = afsubEnded();
+    $row = afsubRow($uuid);
+    DB::table('afsub_refunds')->insert(['uuid' => 'r-1', 'subscription_id' => $row->id, 'period_id' => DB::table('afsub_periods')->value('id'),
+        'kind' => 'end_now', 'payment_id' => 'pi_in_1', 'amount_minor' => 690, 'currency' => 'EUR', 'idempotency_key' => 'k', 'reason' => 'r',
+        'actor_id' => 'manager:1', 'status' => 'failed', 'ended_access_at' => '2027-01-06T09:00:00.000Z']);
+    $mails = $this->app->make(Elcreator\aFinaSubscriptions\Mail\Mails::class);
+    expect($mails->alertOperator())->toBe(1);
+
+    afsubErase();
+
+    expect(afsubRow($uuid)->erased_at)->not->toBeNull()
+        ->and($mails->alertOperator())->toBe(0)
+        ->and(DB::table('afsub_mails')->where('status', 'pending')->count())->toBe(0);
+});
+
+it('ends no access for a refund whose subscription is erased once the refund is confirmed, before access ends', function () {
+    $uuid = afsubEnded();
+    AfsubTestCore::$loginUserId = 1;
+    AfsubTestCore::$permissions = ['subscriptions_view', 'subscriptions_refund', 'afina_refund'];
+    $refunds = $this->app->make(Elcreator\aFinaSubscriptions\Refunds\Refunds::class);
+    $armed = true;
+    DB::connection()->listen(static function ($query) use (&$armed) {
+        if ($armed && str_starts_with($query->sql, 'update "afsub_refunds"') && DB::table('afsub_refunds')->value('status') === 'confirmed') {
+            $armed = false;
+            afsubErase();
+        }
+    });
+
+    expect(afsubRefusal(fn () => $refunds->endNow($uuid, 'Charged by mistake')))->toBe('erased')
+        ->and(afsubRow($uuid))->toMatchObject(['local_user_id' => SubjectData::ERASED_USER, 'revoked_at' => null])
+        ->and(afsubMock()->refunds)->toHaveCount(1)
+        ->and(DB::table('afsub_history')->where('kind', 'revoked')->count())->toBe(0)
+        ->and(DB::table('afsub_members')->count())->toBe(0);
+});

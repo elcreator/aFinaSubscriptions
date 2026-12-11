@@ -343,14 +343,14 @@ final class StateApplier
      *
      * @param string $reason refunded or withdrawn
      * @return object the row as written
+     * @throws ErasedMeanwhile
      */
     public function revoke(int $id, string $at, string $reason, string $actorId): object
     {
         $row = $this->store->find($id) ?? throw new ConcurrentChange("Subscription {$id} is gone.");
 
         return DB::transaction(function () use ($row, $at, $reason, $actorId) {
-            $member = $this->members->lock((string) $row->environment, (string) $row->local_user_id);
-            $row = $this->store->lock((int) $row->id);
+            [$member, $row] = $this->lockLinked($row);
 
             if ($row->revoked_at !== null) {
                 return $row;
@@ -491,9 +491,8 @@ final class StateApplier
     private function lockLinked(object $row): array
     {
         $member = $this->members->lock((string) $row->environment, (string) $row->local_user_id);
-        $locked = $this->store->lock((int) $row->id);
 
-        return $locked->erased_at === null ? [$member, $locked] : throw new ErasedMeanwhile();
+        return [$member, $this->store->lockLive((int) $row->id)];
     }
 
     /** The row, or why a kernel event cannot be applied to it. */

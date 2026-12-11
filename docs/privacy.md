@@ -51,7 +51,12 @@ Not covered by this package:
 
 A refund of an erased subscription's payment is refused by the package's refund commands (`erased`);
 refund the payment in aFina instead. A refund made elsewhere for such a period is skipped: no credits are taken back
-and no mail is sent.
+and no mail is sent. No mail of any kind, operator alerts included, is queued for an erased subscription.
+
+Every writer of a subscription's effects (state events, refunds, credit decisions, access ends, mails) takes the
+subscription's row lock and checks `erased_at` under it; the erasure holds the same lock while it decides. An effect
+therefore lands either before the erasure, which then sees it (and may leave the subscription for review), or not at
+all.
 
 A replay or a late provider event for an erased subscription never links it again: a subscription state is skipped
 as `erased`, and a paid invoice is recorded as an unlinked period that grants nothing.

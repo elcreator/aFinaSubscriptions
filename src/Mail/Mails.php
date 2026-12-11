@@ -9,6 +9,8 @@ use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\Settings;
 use Elcreator\aFinaSubscriptions\State\Status;
+use Elcreator\aFinaSubscriptions\Subscriptions\ConcurrentChange;
+use Elcreator\aFinaSubscriptions\Subscriptions\ErasedMeanwhile;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Amount;
 use Elcreator\aFinaSubscriptions\Support\Clock;
@@ -86,11 +88,20 @@ final class Mails
             return false;
         }
 
-        $now = Carbon::now();
+        // Under the subscription lock, as the erasure that deletes pending mails: an erased subscription gets none.
+        return DB::transaction(function () use ($subscriptionId, $kind, $ref, $data): bool {
+            try {
+                $this->store->lockLive($subscriptionId);
+            } catch (ErasedMeanwhile|ConcurrentChange) {
+                return false;
+            }
 
-        return DB::table(self::TABLE)->insertOrIgnore(['subscription_id' => $subscriptionId, 'kind' => $kind, 'ref' => substr($ref, 0, 64),
-            'status' => self::PENDING, 'attempts' => 0, 'data' => $data === null ? null : json_encode($data, JSON_UNESCAPED_UNICODE),
-            'created_at' => $now, 'updated_at' => $now]) > 0;
+            $now = Carbon::now();
+
+            return DB::table(self::TABLE)->insertOrIgnore(['subscription_id' => $subscriptionId, 'kind' => $kind, 'ref' => substr($ref, 0, 64),
+                'status' => self::PENDING, 'attempts' => 0, 'data' => $data === null ? null : json_encode($data, JSON_UNESCAPED_UNICODE),
+                'created_at' => $now, 'updated_at' => $now]) > 0;
+        }, 3);
     }
 
     /** Whether mails of the kind go out: all mails on, and the members' or the operator's. */
@@ -153,7 +164,8 @@ final class Mails
 
         $count = 0;
         $failed = DB::table(Refunds::TABLE)->where(static fn ($q) => $q->where(static fn ($r) => $r->where('status', 'failed')->whereNotNull('ended_access_at'))
-            ->orWhereIn('provider_cancel', Refunds::CANCEL_FAILED))->lazyById(200);
+            ->orWhereIn('provider_cancel', Refunds::CANCEL_FAILED))
+            ->whereNotIn('subscription_id', DB::table(SubscriptionStore::TABLE)->select('id')->whereNotNull('erased_at'))->lazyById(200);
 
         foreach ($failed as $refund) {
             if ($count >= $limit) {

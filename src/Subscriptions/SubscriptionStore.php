@@ -48,6 +48,19 @@ final class SubscriptionStore
             ?? throw new ConcurrentChange("Subscription {$id} is gone.");
     }
 
+    /**
+     * Locks the row and refuses it once erased for a data subject: every writer of a subscription's effects goes
+     * through this lock, which the erasure holds while it decides, so an effect lands either before it or never.
+     *
+     * @throws ErasedMeanwhile
+     */
+    public function lockLive(int $id): object
+    {
+        $row = $this->lock($id);
+
+        return $row->erased_at === null ? $row : throw new ErasedMeanwhile("Subscription {$id} is erased.");
+    }
+
     /** @return list<object> */
     public function forUser(string $environment, string $userId, bool $lock = false): array
     {

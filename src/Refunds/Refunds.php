@@ -20,6 +20,7 @@ use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFinaSubscriptions\History\History;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Security\Gate;
+use Elcreator\aFinaSubscriptions\Subscriptions\ErasedMeanwhile;
 use Elcreator\aFinaSubscriptions\Subscriptions\StateApplier;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionRefused;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
@@ -207,12 +208,35 @@ final class Refunds
      * if this stops in between. A period with a refund recorded already keeps it and only ends access and asks the cancel.
      *
      * @return string the provider cancel state
+     * @throws ErasedMeanwhile the subscription was erased: nothing is written
      */
     public function approvedWithdrawal(object $period, string $requestId, ?string $refundId, string $refundStatus, int $amountMinor, string $decidedBy,
         string $at): string
     {
         $row = $this->store->find((int) $period->subscription_id) ?? throw new SubscriptionRefused('not_found');
         $actor = substr('refund_request:' . $decidedBy, 0, 64);
+
+        // revoke() takes the member and subscription locks and refuses an erased row: the refund row is written under them.
+        [$row, $refund] = DB::transaction(function () use ($row, $period, $requestId, $refundId, $refundStatus, $amountMinor, $actor, $at) {
+            $row = $this->applier->revoke((int) $row->id, $at, 'withdrawn', $actor);
+            $this->recordRequestRefund($row, $period, $requestId, $refundId, $refundStatus, $amountMinor, $actor);
+
+            return [$row, DB::table(self::TABLE)->where('period_id', $period->id)->first()];
+        }, 3);
+
+        // The period's earlier refund stays as it is (no money moves here), but billing must stop now that access ended.
+        if ($refund->idempotency_key !== RefundEvents::REQUEST_KEY . $requestId) {
+            return $this->cancel($row, $refund, $actor);
+        }
+
+        DB::table(self::TABLE)->where('id', $refund->id)->whereNull('ended_access_at')->update(['ended_access_at' => (string) $row->revoked_at]);
+
+        return $this->cancel($row, DB::table(self::TABLE)->where('id', $refund->id)->first(), $actor);
+    }
+
+    private function recordRequestRefund(object $row, object $period, string $requestId, ?string $refundId, string $refundStatus, int $amountMinor,
+        string $actor): void
+    {
         DB::table(self::TABLE)->insertOrIgnore([
             'uuid' => (string) Str::uuid(),
             'subscription_id' => $row->id,
@@ -231,17 +255,6 @@ final class Refunds
             'created_at' => Carbon::now(),
             'updated_at' => Carbon::now(),
         ]);
-        $refund = DB::table(self::TABLE)->where('period_id', $period->id)->first();
-        $row = $this->applier->revoke((int) $row->id, $at, 'withdrawn', $actor);
-
-        // The period's earlier refund stays as it is (no money moves here), but billing must stop now that access ended.
-        if ($refund->idempotency_key !== RefundEvents::REQUEST_KEY . $requestId) {
-            return $this->cancel($row, $refund, $actor);
-        }
-
-        DB::table(self::TABLE)->where('id', $refund->id)->whereNull('ended_access_at')->update(['ended_access_at' => (string) $row->revoked_at]);
-
-        return $this->cancel($row, DB::table(self::TABLE)->where('id', $refund->id)->first(), $actor);
     }
 
     /**
@@ -350,7 +363,12 @@ final class Refunds
         }
 
         // The kernel holds the money (or nothing was left to return): access ends now, then billing.
-        $row = $this->applier->revoke((int) $row->id, $this->clock->now(), $refund->kind === self::WITHDRAWAL ? 'withdrawn' : 'refunded', $actor);
+        try {
+            $row = $this->applier->revoke((int) $row->id, $this->clock->now(), $refund->kind === self::WITHDRAWAL ? 'withdrawn' : 'refunded', $actor);
+        } catch (ErasedMeanwhile) {
+            throw new SubscriptionRefused('erased');
+        }
+
         DB::table(self::TABLE)->where('id', $refund->id)->whereNull('ended_access_at')->update(['ended_access_at' => (string) $row->revoked_at]);
         $cancel = $this->cancel($row, $refund, $actor);
 
@@ -363,7 +381,11 @@ final class Refunds
     {
         // Under the subscription lock: an erasure commits first (refused here) or finds the open intent and leaves it for review.
         return DB::transaction(function () use ($row, $period, $kind, $wanted, $reason, $actor, $withdrawnAt, $revoke) {
-            self::notErased($this->store->lock((int) $row->id));
+            try {
+                $this->store->lockLive((int) $row->id);
+            } catch (ErasedMeanwhile) {
+                throw new SubscriptionRefused('erased');
+            }
 
             return $this->writeIntent($row, $period, $kind, $wanted, $reason, $actor, $withdrawnAt, $revoke);
         }, 3);
