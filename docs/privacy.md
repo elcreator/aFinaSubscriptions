@@ -1,0 +1,67 @@
+# Data subjects: find, export, erase
+
+aFina's `afina:subject:find|export|erase` commands fire the string event `evo.SubjectData` (see aFina's
+`docs/privacy.md`). aFinaSubscriptions answers it for its own tables. The listener is registered in `register()`, so
+it answers also while the package is switched off (`enabled = false`): the stored subscriptions stay subject to
+export and erasure.
+
+## Who is found
+
+The package stores the Evolution CMS web user id (`local_user_id`), and no email and no provider customer id. A
+subject is found only by the user id: `--user=42` or `--local=evo_user:42`. The match is exact, in both environments
+(`live` and `test`). A subject named only by an email or an external id is not found here.
+
+`find` always answers. `export` and `erase` answer only while the owner switched on aFina's
+`privacy.shared_subject`. An erase without `--force` is a dry run and changes nothing.
+
+## What is exported
+
+The rows of the subject per table: the subscriptions, the member row, the open checkout, the withdrawal consents,
+the paid periods, the grants, refunds, credit revocations, mails, history entries and failed renewal attempts of
+those subscriptions. An actor id other than the member's own (`member:<id>`), such as a manager's, is left out.
+
+## What an erasure does
+
+A subscription is erased only when nothing can bill or refund it any more:
+
+- its local status is `ended` and the provider reports it canceled (or never reported it);
+- no refund of it is open (`intent`, `requested`, `pending`, `unknown`) and no provider cancel is open or failed;
+- no credit decision after a refund is awaiting;
+- or it is a checkout that never reached the provider and can no longer be paid.
+
+Any other subscription is left unchanged and listed for review (see below).
+
+| Table | Erasable subscription | Why |
+|---|---|---|
+| `afsub_subscriptions` | `local_user_id` becomes `erased`, `intent_key` and `deadline_at` are cleared, `erased_at` and the aFina `erasure_id` are set | Unlinked, not deleted: the row still ties the provider's subscription to the payment records, and an event for it is refused (`erased`) instead of opening a new link |
+| `afsub_members` | Deleted, unless a subscription of the user in that environment is left for review | Derived state (level, past due); an ended subscription gives no level |
+| `afsub_checkouts` | Deleted, with the same exception | Holds only the open checkout of the user |
+| `afsub_consents` | `local_user_id` becomes `erased`; a confirmation not sent yet is not sent | The withdrawal consent is evidence for the contract; without the user it names no one |
+| `afsub_mails` | Mails not sent yet are deleted; `data` and `error` of the others are cleared | Nothing is mailed after the erasure; an error text may hold a recipient |
+| `afsub_history`, `afsub_refunds`, `afsub_revocations` | An `actor_id` of `member:<id>` becomes `member:erased`; managers' actor ids and their reasons stay | Records of what the shop did; a manager's reason is written by staff and should not name the member |
+| `afsub_periods`, `afsub_grants`, `afsub_failures` | Kept as they are | Payment and accounting records with no user column; unlinked through the subscription |
+
+Payments, orders and events in aFina and sCommerce are erased by aFina and the order store, not by this package.
+
+A replay or a late provider event for an erased subscription never links it again: a subscription state is skipped
+as `erased`, and a paid invoice is recorded as an unlinked period that grants nothing.
+
+## Subscriptions left for review
+
+A subscription that may still bill or has a refund in flight is not erased silently and its billing is not broken.
+The erasure:
+
+- leaves it, its member row and its checkout unchanged;
+- marks it with `erasure_requested_at`, shown on the member page and listed in `subscriptions.health` as
+  `erasure_requests`;
+- returns it in the package's answer as `needs_review`, one entry per subscription with the location, the row id
+  and a reason: `subscription_not_ended`, `provider_not_canceled`, `checkout_open`, `refund_open` or
+  `credit_decision_awaiting`. The row content is never included.
+
+The operator decides: cancel the subscription at the provider (or refund and end it now) and erase again once it has
+ended, or keep it until its paid period ends and erase then. The next erasure of the same subject erases it and
+clears the mark.
+
+aFina currently keeps only `package`, `locations`, `found`, `exported` and `erased` of a package's answer, so the
+command output does not show `needs_review`. After an erasure, `afina:subject:find` still finds the subject in this
+package while a subscription waits; the mark on the member page and in `subscriptions.health` names it.
