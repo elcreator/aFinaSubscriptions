@@ -30,7 +30,7 @@ An invalid plan config makes the consumer fail permanently with `CONFIG_INVALID`
 
 | Place | What |
 | --- | --- |
-| File | Every key in the tables below. Override them in `core/custom/config/cms/settings/aFinaSubscriptions.php`; it is merged over the defaults in `config/aFinaSubscriptions.php`. Set only the keys you change. |
+| File | Every key in the tables below. Override them in `core/custom/config/cms/settings/aFinaSubscriptions.php`; it is merged over the defaults in `config/aFinaSubscriptions.php` by top-level key only, so a section you return (for example `plans` or `tax`) replaces the whole default section. Copy the whole section and change the keys you need. |
 | Environment variables | None. The package reads no environment variable. Use the file, and put no credentials in it: the payment connection holds them in aFina. |
 | Manager | No settings screen. The Subscriptions module shows data; with both refund permissions it also has refund and withdrawal forms that return money and end access (see [Manager module](manager.md)). Permissions are set per role (see below). |
 | aFina mapping | `plan_price` per connection: the provider price of a plan, with the plan code as the key. It wins over `price_refs`. |
