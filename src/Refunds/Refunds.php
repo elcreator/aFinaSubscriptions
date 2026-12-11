@@ -361,6 +361,16 @@ final class Refunds
     /** The period's refund row: claimed now, or the one written before; a refused or failed one is renewed. */
     private function intent(object $row, object $period, string $kind, int $wanted, string $reason, string $actor, ?string $withdrawnAt, ?string $revoke): object
     {
+        // Under the subscription lock: an erasure commits before (refused here) or sees the intent and leaves it for review.
+        return DB::transaction(function () use ($row, $period, $kind, $wanted, $reason, $actor, $withdrawnAt, $revoke) {
+            self::notErased($this->store->lock((int) $row->id));
+
+            return $this->writeIntent($row, $period, $kind, $wanted, $reason, $actor, $withdrawnAt, $revoke);
+        }, 3);
+    }
+
+    private function writeIntent(object $row, object $period, string $kind, int $wanted, string $reason, string $actor, ?string $withdrawnAt, ?string $revoke): object
+    {
         $existing = DB::table(self::TABLE)->where('period_id', $period->id)->first();
 
         // The kernel may have settled an open refund since: a failure found here is renewed below, never asked again.

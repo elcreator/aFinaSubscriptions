@@ -247,6 +247,20 @@ it('records a paid invoice unlinked when its subscription is erased between the 
         ->and(DB::table('afsub_members')->count())->toBe(0);
 });
 
+it('refuses a refund whose subscription is erased after the check, before the refund is asked', function () {
+    $uuid = afsubEnded();
+    AfsubTestCore::$loginUserId = 1;
+    AfsubTestCore::$permissions = ['subscriptions_view', 'subscriptions_refund', 'afina_refund'];
+    $refunds = $this->app->make(Elcreator\aFinaSubscriptions\Refunds\Refunds::class);
+    afsubEraseAfterRead('uuid');
+
+    expect(afsubRefusal(fn () => $refunds->endNow($uuid, 'Charged by mistake')))->toBe('erased')
+        ->and(afsubRow($uuid)->erased_at)->not->toBeNull()
+        ->and(DB::table('afsub_refunds')->count())->toBe(0)
+        ->and(afsubMock()->refunds)->toBe([])
+        ->and(DB::table('afsub_members')->count())->toBe(0);
+});
+
 it('refuses an erasure without an actor and a reason, and changes nothing', function () {
     $uuid = afsubEnded();
 
