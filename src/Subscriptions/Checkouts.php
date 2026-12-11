@@ -3,20 +3,24 @@
 namespace Elcreator\aFinaSubscriptions\Subscriptions;
 
 use Carbon\Carbon;
-use Elcreator\aFinaSubscriptions\Support\Time;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Open checkouts (afsub_checkouts): at most one per member and environment, so two forms never open two
  * provider sessions. A checkout is open until it expires (the later of `checkout.ttl_minutes` and the provider
- * session's expiry) or the provider links its subscription. Locked after the member row.
+ * session's expiry), the provider links its subscription or the session is expired at the provider. Locked after the
+ * member row.
+ *
+ * All checkout calls of one subscription share its provider idempotency key, so they concern at most one provider
+ * session. A call stays recorded (and the subscription unerasable) until an answer settles that session: an expiry or a
+ * refusal. A call whose answer was lost stays until the provider links the subscription or the session is expired.
  */
 final class Checkouts
 {
     public const TABLE = 'afsub_checkouts';
 
-    /** How long a provider checkout call may still answer: after that a call never answered is taken as dead. */
-    public const CALL_MINUTES = 60;
+    /** Provider checkout calls not settled yet: one row per call, deleted once that call's answer settled the session. */
+    public const CALLS = 'afsub_checkout_calls';
 
     /** Locks the member's checkout row, creating it first. */
     public function lock(string $environment, string $userId): object
@@ -45,7 +49,7 @@ final class Checkouts
 
     /**
      * Moves the expiry of an open checkout later, to the provider session's own: until that session expires it can
-     * still be paid, so no second one opens. The kernel has no call to expire a session early.
+     * still be paid, so no second one opens (unless the session is expired at the provider first, expired()).
      */
     public function extendTo(int $subscriptionId, string $expiresAt): void
     {
@@ -53,27 +57,48 @@ final class Checkouts
             ->update(['expires_at' => $expiresAt, 'updated_at' => Carbon::now()]);
     }
 
+    /** Records a provider checkout call of a subscription, in the transaction that opened or reused its checkout. */
+    public function calling(int $subscriptionId, string $now): int
+    {
+        return (int) DB::table(self::CALLS)->insertGetId(['subscription_id' => $subscriptionId, 'called_at' => $now]);
+    }
+
     /**
-     * Marks the provider checkout call of a subscription as in flight, in the transaction that opened the checkout: until
-     * it answers, the provider may still open a session that outlives the checkout's expiry.
+     * Records a call's answer. One that settled the session (its expiry, or a refusal) removes the call and the calls
+     * that already answered without settling it; a call still waiting for its answer stays. Any other answer only marks
+     * its own call answered. The provider's session ref is kept, so the session can be expired later.
      */
-    public function calling(object $row, string $now): object
+    public function answered(int $subscriptionId, int $callId, bool $settled, ?string $checkoutRef, string $now): void
     {
-        DB::table(SubscriptionStore::TABLE)->where('id', $row->id)->update(['checkout_call_at' => $now]);
+        if ($checkoutRef !== null && $checkoutRef !== '') {
+            DB::table(SubscriptionStore::TABLE)->where('id', $subscriptionId)->update(['checkout_ref' => substr($checkoutRef, 0, 191)]);
+        }
 
-        return $row;
+        if (!$settled) {
+            DB::table(self::CALLS)->where('id', $callId)->update(['answered_at' => $now]);
+
+            return;
+        }
+
+        DB::table(self::CALLS)->where('subscription_id', $subscriptionId)
+            ->where(static fn ($q) => $q->where('id', $callId)->orWhereNotNull('answered_at'))->delete();
     }
 
-    /** Clears the mark of the call that set it, once its answer settled what the session can still do. */
-    public function answered(int $subscriptionId, string $calledAt): void
+    /** Whether a checkout call of the subscription is not settled yet. */
+    public static function unsettled(int $subscriptionId): bool
     {
-        DB::table(SubscriptionStore::TABLE)->where('id', $subscriptionId)->where('checkout_call_at', $calledAt)->update(['checkout_call_at' => null]);
+        return DB::table(self::CALLS)->where('subscription_id', $subscriptionId)->exists();
     }
 
-    /** Whether a checkout call of the subscription row may still answer at $now. */
-    public static function callInFlight(object $row, string $now): bool
+    /**
+     * The provider expired the subscription's session: nothing can pay it any more, whatever its calls still answer (a
+     * known ref means the one provider call of its key returned), so its calls and its open checkout end.
+     */
+    public function expired(int $subscriptionId): void
     {
-        return $row->checkout_call_at !== null && strcmp($now, Time::addMinutes((string) $row->checkout_call_at, self::CALL_MINUTES)) < 0;
+        // The checkout row first: it waits for a checkout that is reusing this session right now to record its call.
+        $this->release($subscriptionId);
+        DB::table(self::CALLS)->where('subscription_id', $subscriptionId)->delete();
     }
 
     /** Closes the checkout of a subscription the provider linked. */

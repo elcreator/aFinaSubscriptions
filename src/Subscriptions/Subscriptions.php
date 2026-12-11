@@ -87,7 +87,7 @@ final class Subscriptions
 
         $now = $this->clock->now();
 
-        $row = DB::transaction(function () use ($user, $environment, $intentKey, $plan, $connectionId, $consent, $now) {
+        [$row, $callId] = DB::transaction(function () use ($user, $environment, $intentKey, $plan, $connectionId, $consent, $now): array {
             // The member, then the member's checkout: one open checkout per member and environment.
             $this->members->lock($environment, $user);
             $checkout = $this->checkouts->lock($environment, $user);
@@ -101,7 +101,7 @@ final class Subscriptions
                         throw new SubscriptionRefused('intent_conflict');
                     }
 
-                    return $this->checkouts->calling($existing, $now);
+                    return [$existing, $this->checkouts->calling((int) $existing->id, $now)];
                 }
 
                 // Its checkout expired or the provider concluded it: the intent is spent, and a new attempt passes the
@@ -117,7 +117,7 @@ final class Subscriptions
                     throw new SubscriptionRefused('checkout_open');
                 }
 
-                return $this->checkouts->calling($pending, $now);
+                return [$pending, $this->checkouts->calling((int) $pending->id, $now)];
             }
 
             foreach ($this->store->forUser($environment, $user, true) as $other) {
@@ -140,7 +140,6 @@ final class Subscriptions
                 'plan_code' => $plan->code,
                 'status' => Status::INCOMPLETE,
                 'revision' => 1,
-                'checkout_call_at' => $now,
                 'created_at' => Carbon::now(),
                 'updated_at' => Carbon::now(),
             ]);
@@ -148,7 +147,7 @@ final class Subscriptions
             $this->consents->record($row, $consent, $this->settings->withdrawalDays, $this->settings->subscriptionMode);
             $this->checkouts->start($checkout, $id, $plan->code, Time::addMinutes($now, $this->settings->checkoutTtlMinutes));
 
-            return $row;
+            return [$row, $this->checkouts->calling($id, $now)];
         }, 3);
 
         $answer = ($this->recurring)()->checkout($this->context($row, 'evo-web-user:' . $user), (string) $row->uuid, $priceRef, $successUrl, $cancelUrl,
@@ -165,16 +164,44 @@ final class Subscriptions
             $this->checkouts->release((int) $row->id);
         }
 
-        // Without a known expiry (or after a throw) the mark stays, so an erasure waits until no call can answer any more.
-        if ($known || $answer->status === OutcomeStatus::REJECTED) {
-            $this->checkouts->answered((int) $row->id, $now);
-        }
+        // After a throw the call stays recorded: its lost answer may have opened a session.
+        $this->checkouts->answered((int) $row->id, $callId, $known || $answer->status === OutcomeStatus::REJECTED, $answer->checkoutRef, $this->clock->now());
 
         return match ($answer->status) {
             OutcomeStatus::REJECTED => throw new SubscriptionRefused('provider_rejected', $answer->errorCode),
             OutcomeStatus::PENDING, OutcomeStatus::CONFIRMED => new CommandResult(CommandResult::CHECKOUT, 'pending', (string) $row->uuid, $answer->redirectUrl),
             default => new CommandResult(CommandResult::CHECKOUT, 'unknown', (string) $row->uuid),
         };
+    }
+
+    /**
+     * Expires at the provider the sessions of the user's checkouts that may still be paid, where the provider can, so
+     * an erasure need not leave them for review. Each attempt has its own key: an unclear answer stays with its key.
+     */
+    public function expireCheckouts(string $userId, string $actorId): void
+    {
+        $rows = DB::table(SubscriptionStore::TABLE)->where('local_user_id', $userId)->whereNull('erased_at')->where('status', Status::INCOMPLETE)
+            ->whereNull('subscription_ref')->whereNotNull('checkout_ref')->orderBy('id')->get();
+
+        foreach ($rows as $row) {
+            $checkout = DB::table(Checkouts::TABLE)->where('subscription_id', $row->id)->first();
+
+            if (!Checkouts::unsettled((int) $row->id) && ($checkout === null || Checkouts::open($checkout, $this->clock->now()) === null)) {
+                continue;
+            }
+
+            try {
+                $context = $this->context($row, $actorId);
+                $recurring = ($this->recurring)();
+
+                if ($recurring->canExpireCheckout($context) && $recurring->expireCheckout($context, (string) $row->checkout_ref,
+                    'afsub.checkout-expire:' . $row->uuid . ':' . Str::uuid())->status === OutcomeStatus::CONFIRMED) {
+                    $this->checkouts->expired((int) $row->id);
+                }
+            } catch (\Throwable) {
+                // Not expired: the erasure leaves it for review.
+            }
+        }
     }
 
     /**

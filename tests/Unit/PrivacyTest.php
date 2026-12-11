@@ -149,8 +149,22 @@ it('reviews an ended subscription with a refund in flight', function () {
         ->and(afsubRow($uuid)->local_user_id)->toBe('42');
 });
 
-it('erases an abandoned checkout but reviews one that can still be paid', function () {
+it('expires an open checkout at the provider and erases it', function () {
     $uuid = afsubCheckout();
+    $ref = afsubRow($uuid)->checkout_ref;
+
+    $erasure = afsubListen('erase', false);
+
+    expect($ref)->toStartWith('mock_cs_')
+        ->and($erasure)->not->toHaveKey('needs_review')
+        ->and(afsubMock()->expiredCheckouts)->toBe([$ref])
+        ->and(afsubRow($uuid)->local_user_id)->toBe(SubjectData::ERASED_USER)
+        ->and(DB::table('afsub_checkouts')->count())->toBe(0);
+});
+
+it('reviews an open checkout the provider does not expire until the checkout expired', function () {
+    $uuid = afsubCheckout();
+    afsubMock()->completedCheckouts[] = afsubRow($uuid)->checkout_ref;
 
     $open = afsubListen('erase', false);
     afsubAt('2026-12-10 10:00:00');
@@ -159,6 +173,15 @@ it('erases an abandoned checkout but reviews one that can still be paid', functi
     expect($open['needs_review'][0]['reason'])->toBe(SubjectData::OPEN_CHECKOUT)
         ->and($later)->not->toHaveKey('needs_review')
         ->and(afsubRow($uuid)->local_user_id)->toBe(SubjectData::ERASED_USER);
+});
+
+it('expires no checkout on a dry run', function () {
+    afsubCheckout();
+
+    $review = afsubListen('erase');
+
+    expect($review['needs_review'][0]['reason'] ?? null)->toBe(SubjectData::OPEN_CHECKOUT)
+        ->and(afsubMock()->expiredCheckouts)->toBe([]);
 });
 
 it('never links an erased subscription again when its events are replayed', function () {
@@ -420,25 +443,125 @@ it('reviews a checkout whose provider call is still in flight after the checkout
     $row = afsubRow($uuid);
 
     expect($erasure['needs_review'][0]['reason'] ?? null)->toBe(SubjectData::OPEN_CHECKOUT)
-        ->and($row)->toMatchObject(['local_user_id' => '42', 'checkout_call_at' => null])
+        ->and($row->local_user_id)->toBe('42')
         ->and($row->erasure_requested_at)->not->toBeNull()
+        ->and(DB::table('afsub_checkout_calls')->count())->toBe(0)
         ->and(DB::table('afsub_checkouts')->where('subscription_id', $row->id)->value('expires_at'))
             ->toBe(Carbon\Carbon::now()->addDay()->format('Y-m-d\TH:i:s.v\Z'));
 });
 
-it('reviews a checkout whose provider call never answered until no call can answer any more', function () {
+it('reviews a checkout whose provider call never answered however late, without a timeout', function () {
     $this->app = afsubBoot(['checkout' => ['ttl_minutes' => 5]]);
     afsubDuringCheckoutCall(static fn () => throw new RuntimeException('Connection reset.'));
     afsubCaught(fn () => afsubCheckout());
     $row = DB::table('afsub_subscriptions')->first();
 
-    afsubAt(Carbon\Carbon::now()->addMinutes(30)->toDateTimeString());
-    $during = afsubListen('erase', false);
-    afsubAt(Carbon\Carbon::now()->addMinutes(31)->toDateTimeString());
-    $after = afsubListen('erase', false);
+    afsubAt('2027-03-01 10:00:00');
+    $erasure = afsubListen('erase', false);
 
-    expect($row->checkout_call_at)->not->toBeNull()
-        ->and($during['needs_review'][0]['reason'] ?? null)->toBe(SubjectData::OPEN_CHECKOUT)
-        ->and($after)->not->toHaveKey('needs_review')
-        ->and(afsubRow((string) $row->uuid)->local_user_id)->toBe(SubjectData::ERASED_USER);
+    expect($erasure['needs_review'][0]['reason'] ?? null)->toBe(SubjectData::OPEN_CHECKOUT)
+        ->and(afsubRow((string) $row->uuid)->local_user_id)->toBe('42')
+        ->and(DB::table('afsub_checkout_calls')->where('subscription_id', $row->id)->count())->toBe(1);
 });
+
+/**
+ * Answers the package's provider checkout calls with $answers in turn (each a closure), in place of aFina's
+ * RecurringPayments; $expire answers expireCheckout(), and without it the provider cannot expire a checkout.
+ */
+function afsubScriptedProvider(array $answers, ?Closure $expire = null): object
+{
+    $provider = new class ($answers, $expire) {
+        /** @var list<string> */
+        public array $expired = [];
+
+        public function __construct(public array $answers, public ?Closure $expire)
+        {
+        }
+
+        public function checkout(mixed ...$arguments): Elcreator\aFina\Finance\Data\SubscriptionCheckout
+        {
+            return (array_shift($this->answers))();
+        }
+
+        public function canExpireCheckout(mixed $context): bool
+        {
+            return $this->expire !== null;
+        }
+
+        public function expireCheckout(mixed $context, string $checkoutRef, string $idempotencyKey): Elcreator\aFina\Finance\Data\SubscriptionCheckout
+        {
+            $this->expired[] = $checkoutRef;
+
+            return ($this->expire)($checkoutRef);
+        }
+    };
+    Illuminate\Container\Container::getInstance()->instance(Elcreator\aFina\Finance\Subscriptions\RecurringPayments::class, $provider);
+
+    return $provider;
+}
+
+function afsubSession(string $ref, ?string $expiresIn = '+1 hour'): Elcreator\aFina\Finance\Data\SubscriptionCheckout
+{
+    return new Elcreator\aFina\Finance\Data\SubscriptionCheckout(Elcreator\aFina\Finance\Data\OutcomeStatus::PENDING, $ref, 'https://pay.example.test/' . $ref,
+        expiresAt: $expiresIn === null ? null : Carbon\Carbon::now()->modify($expiresIn)->toDateTimeImmutable());
+}
+
+it('keeps the call whose answer was lost although another call of the same checkout answered meanwhile', function () {
+    afsubScriptedProvider([
+        static function () {
+            afsubAt('2026-12-06 10:01:00');
+            afsubCheckout();
+
+            throw new RuntimeException('Connection reset.');
+        },
+        static fn () => afsubSession('cs_1'),
+    ]);
+
+    afsubCaught(fn () => afsubCheckout());
+    afsubAt('2026-12-08 10:00:00');
+    $erasure = afsubListen('erase', false);
+
+    expect($erasure['needs_review'][0]['reason'] ?? null)->toBe(SubjectData::OPEN_CHECKOUT)
+        ->and(DB::table('afsub_subscriptions')->count())->toBe(1)
+        ->and(DB::table('afsub_checkout_calls')->count())->toBe(1);
+});
+
+it('lets a later answer with an expiry settle a call that answered without one, but never a call still waiting', function () {
+    afsubScriptedProvider([
+        static function () {
+            afsubCheckout();
+
+            return afsubSession('cs_1');
+        },
+        static fn () => new Elcreator\aFina\Finance\Data\SubscriptionCheckout(Elcreator\aFina\Finance\Data\OutcomeStatus::UNKNOWN),
+    ]);
+    $calls = [];
+    DB::connection()->listen(static function ($query) use (&$calls) {
+        if (str_starts_with($query->sql, 'update "afsub_checkout_calls"')) {
+            $calls[] = DB::table('afsub_checkout_calls')->orderBy('id')->pluck('answered_at')->all();
+        }
+    });
+
+    afsubCheckout();
+
+    expect($calls)->toBe([[null, '2026-12-06T10:00:00.000Z']])
+        ->and(DB::table('afsub_checkout_calls')->count())->toBe(0);
+});
+
+it('reviews a checkout answered without an expiry until the provider expires its session', function () {
+    $provider = afsubScriptedProvider([static fn () => afsubSession('cs_1', null)],
+        static fn (string $ref) => new Elcreator\aFina\Finance\Data\SubscriptionCheckout(Elcreator\aFina\Finance\Data\OutcomeStatus::REJECTED, $ref, errorCode: 'checkout_completed'));
+    $uuid = afsubCheckout();
+    afsubAt('2026-12-20 10:00:00');
+
+    $refused = afsubListen('erase', false);
+    $provider->expire = static fn (string $ref) => new Elcreator\aFina\Finance\Data\SubscriptionCheckout(Elcreator\aFina\Finance\Data\OutcomeStatus::CONFIRMED, $ref);
+    $expired = afsubListen('erase', false);
+
+    expect($refused['needs_review'][0]['reason'] ?? null)->toBe(SubjectData::OPEN_CHECKOUT)
+        ->and($expired)->not->toHaveKey('needs_review')
+        ->and($provider->expired)->toBe(['cs_1', 'cs_1'])
+        ->and(afsubRow($uuid))->toMatchObject(['local_user_id' => SubjectData::ERASED_USER, 'checkout_ref' => 'cs_1'])
+        ->and(DB::table('afsub_checkout_calls')->count())->toBe(0);
+});
+

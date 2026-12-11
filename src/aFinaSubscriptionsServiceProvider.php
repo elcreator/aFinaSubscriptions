@@ -85,7 +85,8 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
 
         // Stored subscriptions stay subject to export and erasure even while the package is switched off.
         if ($this->app->bound('events')) {
-            $this->app->make('events')->listen(SubjectListener::EVENT, new SubjectListener(fn (): SubjectData => new SubjectData($this->app->make(Clock::class))));
+            $this->app->make('events')->listen(SubjectListener::EVENT, new SubjectListener(fn (): SubjectData => new SubjectData($this->app->make(Clock::class),
+                fn (string $userId, string $actor) => $this->app->make(Subscriptions::class)->expireCheckouts($userId, $actor))));
         }
 
         if (!$this->app->bound(Mailer::class)) {

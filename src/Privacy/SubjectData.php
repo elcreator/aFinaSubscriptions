@@ -35,14 +35,15 @@ final class SubjectData
     public const CREDIT_DECISION = 'credit_decision_awaiting';
 
     /** Tables linked to a subscription by `subscription_id`. */
-    private const LINKED = [PeriodSettler::TABLE, PeriodSettler::GRANTS, Refunds::TABLE, Revocations::TABLE, Mails::TABLE, History::TABLE];
+    private const LINKED = [PeriodSettler::TABLE, PeriodSettler::GRANTS, Refunds::TABLE, Revocations::TABLE, Mails::TABLE, History::TABLE, Checkouts::CALLS];
 
     private const FAILURES = 'afsub_failures';
 
     /** Local refund statuses whose kernel refund may still change. */
     private const REFUND_OPEN_STATUSES = [Refunds::INTENT, 'requested', 'pending', 'unknown'];
 
-    public function __construct(private Clock $clock)
+    /** @param (\Closure(string, string): void)|null $expireCheckouts expires the user's payable checkout sessions at the provider, given the user and actor */
+    public function __construct(private Clock $clock, private ?\Closure $expireCheckouts = null)
     {
     }
 
@@ -113,6 +114,15 @@ final class SubjectData
 
         $erasureId = $erasureId === null || trim($erasureId) === '' ? null : mb_substr(trim($erasureId), 0, 64);
 
+        // Provider calls run outside transactions; what they leave payable is still decided under the locks below.
+        if ($this->expireCheckouts !== null) {
+            try {
+                ($this->expireCheckouts)($userId, $actor);
+            } catch (\Throwable) {
+                // A checkout not expired is left for review.
+            }
+        }
+
         return DB::transaction(function () use ($userId, $erasureId): array {
             $now = $this->clock->now();
             $erasable = [];
@@ -139,6 +149,7 @@ final class SubjectData
             $count += DB::table(Consents::TABLE)->whereIn('subscription_id', $erasable)->update(['local_user_id' => self::ERASED_USER,
                 'announce_due_at' => null, 'announce_lease_until' => null, 'announce_error' => null, 'updated_at' => $now]);
             $count += DB::table(Mails::TABLE)->whereIn('subscription_id', $erasable)->where('status', Mails::PENDING)->delete();
+            $count += DB::table(Checkouts::CALLS)->whereIn('subscription_id', $erasable)->delete();
             $count += DB::table(Mails::TABLE)->whereIn('subscription_id', $erasable)
                 ->where(static fn ($q) => $q->whereNotNull('data')->orWhereNotNull('error'))->update(['data' => null, 'error' => null, 'updated_at' => $now]);
 
@@ -162,8 +173,8 @@ final class SubjectData
         if ($row->status === Status::INCOMPLETE && $row->subscription_ref === null) {
             $checkout = DB::table(Checkouts::TABLE)->where('subscription_id', $row->id)->first();
 
-            // Never linked to the provider: only a checkout still open, or a call that may still open a session, could be paid.
-            return Checkouts::callInFlight($row, $now) || ($checkout !== null && Checkouts::open($checkout, $now) !== null) ? self::OPEN_CHECKOUT : null;
+            // Never linked to the provider: only a checkout still open, or a call not settled yet, could be paid.
+            return Checkouts::unsettled((int) $row->id) || ($checkout !== null && Checkouts::open($checkout, $now) !== null) ? self::OPEN_CHECKOUT : null;
         }
 
         if ($row->status !== Status::ENDED) {
