@@ -220,6 +220,25 @@ it('stops billing on an approved withdrawal when the period kept an earlier refu
     'cancel rejected' => ['confirmed', 'rejected'],
 ]);
 
+it('counts a refund the kernel recorded under another key as outside at once while the period\'s own refund still waits for its id', function () {
+    $uuid = afsubActive();
+    afsubAt('2026-12-08 10:00:00');
+    $request = Container::getInstance()->make(Refunds::class)->requestWithdrawal($uuid, 42);
+    $period = DB::table('afsub_periods')->where('subscription_id', afsubRow($uuid)->id)->where('amount_minor', '>', 0)->orderByDesc('id')->first();
+    DB::table('afsub_refunds')->insert(['uuid' => 'open-refund', 'subscription_id' => $period->subscription_id, 'period_id' => $period->id, 'kind' => 'end_now',
+        'payment_id' => $period->payment_id, 'due_minor' => 100, 'amount_minor' => 100, 'currency' => $period->currency, 'attempt' => 1,
+        'idempotency_key' => 'afsub:refund:' . $period->uuid . ':1', 'reason' => 'Open', 'actor_id' => 'manager:1', 'status' => 'intent',
+        'created_at' => '2026-12-08 10:00:00', 'updated_at' => '2026-12-08 10:00:00']);
+    afsubAdmin();
+    Container::getInstance()->make(RefundRequests::class)->approve($request['request_id'], 'manager:1', null, 'Withdrawal accepted');
+    afsubDeliver();
+    afsubDeliver();
+
+    expect(DB::table('afsub_revocations')->first())->toMatchObject(['source' => 'outside', 'status' => 'awaiting'])
+        ->and(DB::table('afsub_refunds')->where('uuid', 'open-refund')->value('refund_id'))->toBeNull()
+        ->and(DB::table('afina_deliveries')->where('consumer_id', 'afinasubscriptions/test/refunds.v1')->pluck('status')->unique()->all())->toBe(['succeeded']);
+});
+
 it('fails visibly on an approved decision a minimisation policy stripped of the refund status, and passes a rejected one without it', function () {
     $subscriber = $this->app->make(Elcreator\aFina\Events\SubscriptionRegistry::class)->subscriber('afinasubscriptions/test/refunds.v1');
     $event = static fn (array $payload) => new Elcreator\aFina\Events\IntegrationEvent(Elcreator\aFina\Events\IntegrationEvent::newId(),
@@ -229,7 +248,8 @@ it('fails visibly on an approved decision a minimisation policy stripped of the 
 
     $error = afsubCaught(fn () => $subscriber->handle($event(['decision' => 'approved', 'refund_id' => 're_1'])));
 
-    expect($error)->toBeInstanceOf(Elcreator\aFina\Delivery\PermanentIntegrationException::class)
+    expect(afsubCaught(fn () => $subscriber->handle($event(['decision' => 'approved', 'refund_status' => 'confirmed'])))->getMessage())->toContain('lacks refund_id')
+        ->and($error)->toBeInstanceOf(Elcreator\aFina\Delivery\PermanentIntegrationException::class)
         ->and($error->getMessage())->toContain('lacks refund_status')
         ->and($subscriber->handle($event(['decision' => 'rejected']))->receipt)->toBe(['skipped' => 'not_a_period']);
 });

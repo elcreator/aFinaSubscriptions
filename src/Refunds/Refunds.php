@@ -741,7 +741,7 @@ final class Refunds
                 continue;
             }
 
-            // A provider refund carries no key: it may still turn out to be ours, so the caller's waiting window decides.
+            // A refund recorded from a provider fact carries no key: the caller's waiting window decides, as before.
             if ($record->idempotencyKey === null) {
                 return null;
             }
