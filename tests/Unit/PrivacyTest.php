@@ -177,6 +177,25 @@ it('never links an erased subscription again when its events are replayed', func
         ->and(DB::table('afsub_members')->count())->toBe(0);
 });
 
+it('skips a refund made elsewhere after the erasure and refuses refund commands on an erased subscription', function () {
+    $uuid = afsubEnded();
+    afsubErase();
+    $events = count(afsubEvents());
+
+    afsubDashboardRefund('in_1', 300, 're_dash_9');
+    afsubDeliver();
+    AfsubTestCore::$loginUserId = 1;
+    AfsubTestCore::$permissions = ['subscriptions_view', 'subscriptions_refund', 'afina_refund'];
+    $refunds = $this->app->make(Elcreator\aFinaSubscriptions\Refunds\Refunds::class);
+
+    expect(afsubRefusal(fn () => $refunds->endNow($uuid, 'Charged by mistake')))->toBe('erased')
+        ->and(afsubRefusal(fn () => $refunds->withdraw($uuid, '2027-01-06T09:00:00.000Z', 'Withdrew')))->toBe('erased')
+        ->and(DB::table('afsub_revocations')->count())->toBe(0)
+        ->and(DB::table('afsub_mails')->where('status', 'pending')->count())->toBe(0)
+        ->and(DB::table('afsub_members')->count())->toBe(0)
+        ->and(collect(afsubEvents())->slice($events)->filter(fn ($e) => ($e->payload['local_user_id'] ?? null) !== null)->all())->toBe([]);
+});
+
 it('refuses an erasure without an actor and a reason, and changes nothing', function () {
     $uuid = afsubEnded();
 

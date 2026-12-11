@@ -43,6 +43,7 @@ return [
     'refused_refund_request_refused' => 'aFina did not take the withdrawal request; nothing was requested.',
     'refused_revoke_out_of_range' => 'Credits to take back must be a whole number from 0 to what is left of the allowance.',
     'refused_revocation_decided' => 'These credits were decided already.',
+    'refused_erased' => 'This subscription was erased for a data subject request. Refund its payment in aFina.',
     'refused_nothing_to_revoke' => 'No such credits decision.',
     'refused_refund_superseded' => 'Another attempt at this refund started meanwhile; reload the page to see its result.',
 

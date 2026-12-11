@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added: the package answers aFina's `afina:subject:find|export|erase` (`evo.SubjectData`) for its tables by the exact user id, also while it is switched off. Erasure unlinks a subscription that has ended and no longer bills and keeps its payment records without the user; a subscription that may still bill or has a refund in flight is left unchanged, marked as erasure requested (member page, `subscriptions.health` `erasure_requests`) and listed as `needs_review`. A replayed event never links an erased subscription again. See `docs/privacy.md`.
+- Added: the package answers aFina's `afina:subject:find|export|erase` (`evo.SubjectData`) for its tables by the exact user id, also while it is switched off. Erasure unlinks a subscription that has ended and no longer bills and keeps its payment records without the user; a subscription that may still bill or has a refund in flight is left unchanged, marked as erasure requested (member page, `subscriptions.health` `erasure_requests`) and listed as `needs_review`. A replayed event never links an erased subscription again; refund commands refuse an erased subscription (`erased`) and a refund made elsewhere for it is skipped. See `docs/privacy.md`.
 - Changed: the switch `enable` is now `enabled`, read from `AFINASUBSCRIPTIONS_ENABLED`. Off, the package registers nothing in the core (consumers, schedule, command, Manager module, MCP tools, consent listener).
 - Docs: `docs/configuration.md` lists every option of the package and where it is set; a test keeps it complete.
 - Changed: README shortened to a pitch, features and install; the manuals moved to new `docs/` pages.

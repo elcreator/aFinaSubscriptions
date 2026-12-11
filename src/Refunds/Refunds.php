@@ -257,7 +257,7 @@ final class Refunds
     {
         $this->gate->requireRefund();
         $reason = self::reason($reason);
-        $row = $this->store->findByUuid($subscriptionId) ?? throw new SubscriptionRefused('not_found');
+        $row = self::notErased($this->store->findByUuid($subscriptionId) ?? throw new SubscriptionRefused('not_found'));
         $period = DB::table(PeriodSettler::TABLE)->where('subscription_id', $row->id)->where('status', PeriodSettler::ALLOCATED)
             ->where('amount_minor', '>', 0)->orderByRaw('coalesce(period_start, paid_at) desc')->orderByDesc('id')->first()
             ?? throw new SubscriptionRefused('nothing_to_refund');
@@ -276,7 +276,7 @@ final class Refunds
     {
         $this->gate->requireRefund();
         $reason = self::reason($reason);
-        $row = $this->store->findByUuid($subscriptionId) ?? throw new SubscriptionRefused('not_found');
+        $row = self::notErased($this->store->findByUuid($subscriptionId) ?? throw new SubscriptionRefused('not_found'));
 
         if (!Time::valid($withdrawnAt) || strcmp($withdrawnAt, Time::addMinutes($this->clock->now(), self::SKEW_MINUTES)) > 0) {
             throw new SubscriptionRefused('invalid_withdrawal_time');
@@ -305,13 +305,19 @@ final class Refunds
     public function retry(string $subscriptionId, string $periodId, string $channel = 'manager'): RefundReceipt
     {
         $this->gate->requireRefund();
-        $row = $this->store->findByUuid($subscriptionId) ?? throw new SubscriptionRefused('not_found');
+        $row = self::notErased($this->store->findByUuid($subscriptionId) ?? throw new SubscriptionRefused('not_found'));
         $period = DB::table(PeriodSettler::TABLE)->where('uuid', $periodId)->where('subscription_id', $row->id)->first()
             ?? throw new SubscriptionRefused('nothing_to_retry');
         $refund = DB::table(self::TABLE)->where('period_id', $period->id)->first() ?? throw new SubscriptionRefused('nothing_to_retry');
 
         return $this->run($row, $period, (string) $refund->kind, (int) ($refund->due_minor ?? $refund->amount_minor), (string) $refund->reason,
             $this->gate->actorId($channel), $refund->withdrawn_at === null ? null : (string) $refund->withdrawn_at, $refund->revoke === null ? null : (string) $refund->revoke);
+    }
+
+    /** A subscription erased for a data subject has no member to end access for or to mail: refund its payment in aFina. */
+    private static function notErased(object $row): object
+    {
+        return $row->erased_at === null ? $row : throw new SubscriptionRefused('erased');
     }
 
     /** @return list<object> the package refunds of a subscription, oldest first */

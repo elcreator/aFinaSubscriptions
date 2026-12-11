@@ -7,6 +7,7 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFinaSubscriptions\Mail\Mails;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
+use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Time;
 use Illuminate\Support\Facades\DB;
@@ -53,6 +54,10 @@ final class RefundEvents
 
         if ($period === null) {
             return ['skipped' => 'not_a_period'];
+        }
+
+        if (self::erased($period)) {
+            return ['skipped' => 'erased'];
         }
 
         $refundId = (string) $p['refund_id'];
@@ -113,6 +118,10 @@ final class RefundEvents
             return ['skipped' => 'not_a_period'];
         }
 
+        if (self::erased($period)) {
+            return ['skipped' => 'erased'];
+        }
+
         $approved = $p['decision'] === 'approved';
         $receipt = [];
 
@@ -136,6 +145,12 @@ final class RefundEvents
         ]);
 
         return $receipt + ['mail' => $queued];
+    }
+
+    /** Its subscription was erased for a data subject: no credits to take back and no one to mail. */
+    private static function erased(object $period): bool
+    {
+        return DB::table(SubscriptionStore::TABLE)->where('id', $period->subscription_id)->whereNotNull('erased_at')->exists();
     }
 
     /**

@@ -41,7 +41,17 @@ Any other subscription is left unchanged and listed for review (see below).
 | `afsub_history`, `afsub_refunds`, `afsub_revocations` | An `actor_id` of `member:<id>` becomes `member:erased`; managers' actor ids and their reasons stay | Records of what the shop did; a manager's reason is written by staff and should not name the member |
 | `afsub_periods`, `afsub_grants`, `afsub_failures` | Kept as they are | Payment and accounting records with no user column; unlinked through the subscription |
 
-Payments, orders and events in aFina and sCommerce are erased by aFina and the order store, not by this package.
+Not covered by this package:
+
+- payments, events and deliveries in aFina, including the package's own events that carry `local_user_id`: aFina's
+  erasure handles its own tables;
+- the sCommerce orders written for paid periods (`orders.writer = scommerce`), which carry the user id as the
+  order's buyer (`user_id`, `user_info.id`). They are the shop's records and this package does not change them.
+  With the `records` writer the period row of this package is the record, kept as in the table above.
+
+A refund of an erased subscription's payment is refused by the package's refund commands (`erased`);
+refund the payment in aFina instead. A refund made elsewhere for such a period is skipped: no credits are taken back
+and no mail is sent.
 
 A replay or a late provider event for an erased subscription never links it again: a subscription state is skipped
 as `erased`, and a paid invoice is recorded as an unlinked period that grants nothing.

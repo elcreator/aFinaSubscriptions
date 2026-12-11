@@ -118,6 +118,8 @@ final class SubjectData
             $erasable = [];
             $review = [];
             $keep = [];
+            // Member rows first, in the order the event handlers lock them.
+            DB::table(Members::TABLE)->where('local_user_id', $userId)->orderBy('id')->lockForUpdate()->get();
 
             foreach (DB::table(SubscriptionStore::TABLE)->where('local_user_id', $userId)->whereNull('erased_at')->orderBy('id')->lockForUpdate()->get() as $row) {
                 if (($blocker = $this->blocker($row, $now)) === null) {
