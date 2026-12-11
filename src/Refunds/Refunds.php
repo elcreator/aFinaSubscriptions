@@ -180,7 +180,7 @@ final class Refunds
     /**
      * A manager approved the member's withdrawal request and the kernel sent its refund: access ends now, the refund is
      * recorded as this period's withdrawal (key of the request) and the provider is asked to cancel; the tick asks again
-     * if this stops in between. A period with a refund recorded already only ends access.
+     * if this stops in between. A period with a refund recorded already keeps it and only ends access and asks the cancel.
      *
      * @return string the provider cancel state
      */
@@ -210,8 +210,9 @@ final class Refunds
         $refund = DB::table(self::TABLE)->where('period_id', $period->id)->first();
         $row = $this->applier->revoke((int) $row->id, $at, 'withdrawn', $actor);
 
+        // The period's earlier refund stays as it is (no money moves here), but billing must stop now that access ended.
         if ($refund->idempotency_key !== RefundEvents::REQUEST_KEY . $requestId) {
-            return (string) $refund->provider_cancel;
+            return $this->cancel($row, $refund, $actor);
         }
 
         DB::table(self::TABLE)->where('id', $refund->id)->whereNull('ended_access_at')->update(['ended_access_at' => (string) $row->revoked_at]);

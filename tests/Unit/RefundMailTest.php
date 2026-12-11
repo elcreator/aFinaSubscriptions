@@ -176,6 +176,31 @@ it('ends access, stops billing and tells the buyer once a manager approves the w
         ->and($this->mailer->sent[0]['body'])->toContain(number_format($request['amount_minor'] / 100, 2) . ' EUR')->toContain('within 10 business days');
 });
 
+it('stops billing on an approved withdrawal when the period kept an earlier refund whose cancel did not go through, refunding nothing more', function (string $status, ?string $cancel) {
+    $uuid = afsubActive();
+    afsubAt('2026-12-08 10:00:00');
+    $request = Container::getInstance()->make(Refunds::class)->requestWithdrawal($uuid, 42);
+    $period = DB::table('afsub_periods')->where('subscription_id', afsubRow($uuid)->id)->where('amount_minor', '>', 0)->orderByDesc('id')->first();
+    DB::table('afsub_refunds')->insert(['uuid' => 'earlier-refund', 'subscription_id' => $period->subscription_id, 'period_id' => $period->id, 'kind' => 'end_now',
+        'payment_id' => $period->payment_id, 'due_minor' => 100, 'amount_minor' => 100, 'currency' => $period->currency, 'attempt' => 1,
+        'idempotency_key' => 'afsub:refund:' . $period->uuid . ':1', 'reason' => 'Earlier', 'actor_id' => 'manager:1', 'status' => $status,
+        'provider_cancel' => $cancel, 'cancel_attempt' => $cancel === null ? 0 : 1, 'created_at' => '2026-12-08 09:00:00', 'updated_at' => '2026-12-08 09:00:00']);
+    afsubAdmin();
+    Container::getInstance()->make(RefundRequests::class)->approve($request['request_id'], 'manager:1', null, 'Withdrawal accepted');
+    afsubDeliver();
+    afsubDeliver();
+    afsubDeliver();
+
+    expect(afsubRow($uuid))->toMatchObject(['status' => 'ended', 'revoke_reason' => 'withdrawn'])
+        ->and(afsubMock()->subscriptions['sub_1']->status)->toBe('canceled')
+        ->and(afsubMock()->refunds)->toHaveCount(1)
+        ->and(DB::table('afsub_refunds')->get()->all())->toHaveCount(1)
+        ->and(DB::table('afsub_refunds')->first())->toMatchObject(['uuid' => 'earlier-refund', 'status' => $status, 'provider_cancel' => 'confirmed']);
+})->with([
+    'refund failed, cancel never asked' => ['failed', null],
+    'cancel rejected' => ['confirmed', 'rejected'],
+]);
+
 it('fails visibly on an approved decision a minimisation policy stripped of the refund status, and passes a rejected one without it', function () {
     $subscriber = $this->app->make(Elcreator\aFina\Events\SubscriptionRegistry::class)->subscriber('afinasubscriptions/test/refunds.v1');
     $event = static fn (array $payload) => new Elcreator\aFina\Events\IntegrationEvent(Elcreator\aFina\Events\IntegrationEvent::newId(),
