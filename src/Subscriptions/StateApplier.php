@@ -213,8 +213,9 @@ final class StateApplier
             $row = $this->store->lock((int) $found->id);
             $failedAt = (string) $p['failed_at'];
 
-            // An unpaid upgrade top-up leaves the paid plan billing: no grace window, no dunning, only the history.
-            if (($p['billing_reason'] ?? null) === 'update') {
+            // An unpaid top-up of an upgrade still deferred leaves the paid plan billing: no grace window, no dunning, only the history.
+            // An upgrade applied at once bills the new price, so its failure counts like any other.
+            if (($p['billing_reason'] ?? null) === 'update' && $row->pending_update_ref !== null && $row->pending_update_ref === (string) $p['invoice_id']) {
                 $this->history->record((int) $row->id, $failedAt, History::FAILED, null, 'update');
 
                 return ['skipped' => 'update_invoice'];

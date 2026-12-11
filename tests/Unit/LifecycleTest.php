@@ -156,6 +156,16 @@ it('keeps the paid plan, its level and no dunning when the top-up of an upgrade 
     expect(afsubRow($uuid)->pending_update_ref)->toBeNull();
 });
 
+it('tracks the failed top-up of an upgrade applied at once like any failure', function () {
+    $uuid = afsubActive();
+    afsubWebhook('evt_sub_gold', 'subscription.updated', afsubState($uuid, ['price' => 'price_gold_m', 'occurred_at' => '2026-12-06T10:00:00.000Z']));
+    afsubWebhook('evt_fail_up', 'invoice.payment_failed', ['payment_id' => 'pi_up', 'invoice_id' => 'in_up', 'subscription_id' => 'sub_1', 'attempt' => 1,
+        'billing_reason' => 'update', 'failure_code' => 'card_declined', 'occurred_at' => '2026-12-06T10:00:10.000Z']);
+    afsubDeliver();
+
+    expect(afsubRow($uuid))->toMatchObject(['pending_update_ref' => null, 'failing_since' => '2026-12-06T10:00:10.000Z']);
+});
+
 it('keeps the lower level through the grace window when a provider that bills an unpaid upgrade reports it past due', function () {
     // A provider without ChangesPriceWhenPaid: the new price is reported at once and its top-up fails.
     $uuid = afsubActive();
@@ -167,7 +177,7 @@ it('keeps the lower level through the grace window when a provider that bills an
     afsubDeliver();
 
     expect(afsubRow($uuid))->toMatchObject(['status' => 'past_due', 'plan_code' => 'gold-monthly', 'granted_plan_code' => 'silver-monthly',
-        'past_due_since' => '2026-12-06T10:00:20.000Z'])
+        'past_due_since' => '2026-12-06T10:00:10.000Z'])
         ->and(afsubMember())->toMatchObject(['level' => 'silver', 'past_due' => 1]);
 });
 
