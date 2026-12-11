@@ -227,7 +227,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 - **Version:** consolidated, in force from 2026-07-31.
 - **Checked:** 2026-12-08.
 - **Source:** https://www.slov-lex.sk/ezbierky/pravne-predpisy/SK/ZZ/2024/108/
-- **Used in:** `Refunds::withdraw()` and the manager module's withdrawal form: a manager carries out a withdrawal the consumer declared, with the time it was declared. The online withdrawal function itself, the consumer's button, is the site's; `WithdrawalWindow` gives it the window and the amount.
+- **Used in:** `Refunds::withdraw()` and the manager module's withdrawal form: a manager carries out a withdrawal the consumer declared, with the time it was declared. The online withdrawal function itself, the consumer's button, is the site's; `WithdrawalWindow` gives it the window and the amount, and `Refunds::requestWithdrawal()` (R03) files the declared withdrawal as an aFina refund request that a manager decides.
 
 ## Tax
 
@@ -291,5 +291,5 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 2. **The pro-rata amount is time-based** (LB-CJEU-C-641-19). Should the value of content actually accessed count, as C-234/25 paragraphs 50–52 allow?
 3. **The package sends the confirmation on a durable medium** (LB-SK-CONSUMER-17-12-B) itself, by mail, once the initial period has its order. The event `aFinaSubscriptions.ConsentRecorded` still carries the data for any other sender.
 4. **Consent evidence is kept for 3 years after the end** (LB-SK-CIVIL-101), then purged.
-5. **The withdrawal function** (LB-SK-CONSUMER-20A): R02 lets a manager carry out a declared withdrawal and refunds pro rata; the consumer's online function is the site's, and its refund still needs a manager (the kernel's refund permission is a manager's). The detailed duties of § 20a and § 15 ods. 1 písm. f) are unverified.
+5. **The withdrawal function** (LB-SK-CONSUMER-20A): R02 lets a manager carry out a declared withdrawal and refunds pro rata; the consumer's online function is the site's. Since R03 it files the withdrawal as an aFina refund request (K51d) that a manager approves or rejects; the owner decided (2026-12-10) that the manager decides these refunds. The detailed duties of § 20a and § 15 ods. 1 písm. f) are unverified.
 6. **The checkout box is required in both modes.** Under the service rules, a consumer who does not ask for an immediate start could instead buy access starting after the withdrawal period; the package does not offer that.

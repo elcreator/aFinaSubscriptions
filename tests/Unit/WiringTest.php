@@ -14,15 +14,17 @@ use Illuminate\Support\Facades\DB;
 const AFSUB_LIVE = 'afinasubscriptions/live/subscriptions.v1';
 const AFSUB_TEST = 'afinasubscriptions/test/subscriptions.v1';
 
-it('registers a live and a test consumer of the kernel subscription events with their minimisation policy', function () {
+it('registers a live and a test consumer of the kernel subscription and refund events with their minimisation policy', function () {
     $app = afsubBoot();
     $registry = $app->make(SubscriptionRegistry::class);
+    $refunds = \Elcreator\aFinaSubscriptions\Delivery\RefundEventsSubscriber::MINIMISATION;
 
-    expect($registry->handledConsumers())->toBe([AFSUB_LIVE, AFSUB_TEST])
+    expect($registry->handledConsumers())->toBe(['afinasubscriptions/live/refunds.v1', AFSUB_LIVE, 'afinasubscriptions/test/refunds.v1', AFSUB_TEST])
         ->and($registry->environment(AFSUB_LIVE))->toBe('live')
         ->and($registry->environment(AFSUB_TEST))->toBe('test')
+        ->and($registry->environment('afinasubscriptions/test/refunds.v1'))->toBe('test')
         ->and($app['config']->get('cms.settings.aFina.minimisation.recipients'))->toBe([AFSUB_LIVE => SubscriptionContract::MINIMISATION,
-            AFSUB_TEST => SubscriptionContract::MINIMISATION]);
+            'afinasubscriptions/live/refunds.v1' => $refunds, AFSUB_TEST => SubscriptionContract::MINIMISATION, 'afinasubscriptions/test/refunds.v1' => $refunds]);
 });
 
 it('keeps an operator-configured policy and registers nothing when switched off', function () {

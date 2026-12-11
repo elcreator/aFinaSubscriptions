@@ -5,6 +5,7 @@ use Elcreator\aFinaSubscriptions\Mail\Recipients;
 use Elcreator\aFinaSubscriptions\Mcp\Tools\HealthTool;
 use Elcreator\aFinaSubscriptions\Mcp\Tools\MemberTool;
 use Elcreator\aFinaSubscriptions\Mcp\Tools\RefundTool;
+use Elcreator\aFinaSubscriptions\Mcp\Tools\RevokeTool;
 use Elcreator\aFinaSubscriptions\Mcp\Tools\RetryTool;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use EvolutionCMS\eMCP\Services\ToolRegistry;
@@ -35,18 +36,20 @@ function afsubCall(string $tool, array $args = []): array
     return [$response->isError(), json_decode($response->text, true)];
 }
 
-it('registers its four tools with eMCP under subscriptions.*', function () {
+it('registers its five tools with eMCP under subscriptions.*', function () {
     $this->app->instance(ToolRegistry::class, $registry = new ToolRegistry());
 
     expect(aFinaSubscriptionsServiceProvider::registerMcpTools($this->app))->toBeTrue()
-        ->and($registry->toolsFor('content'))->toBe([HealthTool::class, MemberTool::class, RefundTool::class, RetryTool::class])
+        ->and($registry->toolsFor('content'))->toBe([HealthTool::class, MemberTool::class, RefundTool::class, RetryTool::class, RevokeTool::class])
         ->and($registry->rejected)->toBe([])
-        ->and(array_map(static fn ($c) => (new $c())->name(), $registry->toolsFor('content')))->toBe(['subscriptions.health', 'subscriptions.member', 'subscriptions.refund', 'subscriptions.retry'])
+        ->and(array_map(static fn ($c) => (new $c())->name(), $registry->toolsFor('content')))->toBe(['subscriptions.health', 'subscriptions.member', 'subscriptions.refund', 'subscriptions.retry', 'subscriptions.revoke'])
         ->and((new HealthTool())->annotations())->toMatchArray(['readOnlyHint' => true])
         ->and((new RefundTool())->annotations())->toMatchArray(['destructiveHint' => true])
         ->and((new RetryTool())->annotations())->toMatchArray(['destructiveHint' => true])
         ->and(RefundTool::permission())->toBe('subscriptions_refund')
         ->and(RetryTool::permission())->toBe('subscriptions_refund')
+        ->and(RevokeTool::permission())->toBe('subscriptions_refund')
+        ->and((new RevokeTool())->annotations())->toMatchArray(['destructiveHint' => true])
         ->and(HealthTool::permission())->toBe('subscriptions_view');
 
     $this->app['config']->set('cms.settings.aFinaSubscriptions.mcp.enabled', false);
@@ -174,4 +177,39 @@ it('asks a provider cancel never asked after a refund through subscriptions.retr
         ->and(collect(afsubMock()->subscriptionCalls)->where('method', 'cancel')->count())->toBe(1)
         ->and(afsubMock()->refunds)->toHaveCount(1)
         ->and(Illuminate\Support\Facades\DB::table('afsub_refunds')->value('provider_cancel'))->toBe('confirmed');
+});
+
+it('refunds with the credits decision of the agent, and decides a waiting one through subscriptions.revoke', function () {
+    $uuid = afsubActive('silver-yearly', 'price_silver_y', 6900);
+    AfsubTestCore::$loginUserId = 1;
+    AfsubTestCore::$permissions = ['subscriptions_view', 'subscriptions_refund', 'afina_refund'];
+    CallPermissions::$destructive = true;
+
+    [, $member] = afsubCall(MemberTool::class, ['subscription' => $uuid]);
+    [$error] = afsubCall(RefundTool::class, ['subscription' => $uuid, 'reason' => 'Agent', 'revoke' => ['downloads' => 2]]);
+    afsubDeliver();
+    afsubDeliver();
+
+    expect($error)->toBeFalse()
+        ->and($member['subscription']['revoke_preview'])->toBe(['downloads' => ['proposed' => 12, 'quantity' => 12]])
+        ->and(Illuminate\Support\Facades\DB::table('afsub_revocations')->first())->toMatchObject(['status' => 'decided', 'revoke' => 2, 'actor_id' => 'mcp:1']);
+
+    $this->app = afsubBoot();
+    $other = afsubActive('silver-yearly', 'price_silver_y', 6900);
+    afsubAt('2027-01-06 10:00:00');
+    afsubDashboardRefund('in_1', 6900);
+    afsubDeliver();
+    AfsubTestCore::$loginUserId = 1;
+    AfsubTestCore::$permissions = ['subscriptions_view', 'subscriptions_refund', 'afina_refund'];
+    CallPermissions::$destructive = true;
+    [, $member] = afsubCall(MemberTool::class, ['subscription' => $other]);
+    $waiting = $member['subscription']['revocations'][0];
+    [$error, $done] = afsubCall(RevokeTool::class, ['revocation' => $waiting['id'], 'revoke' => 7, 'reason' => 'Refunded in Stripe']);
+    [$again, $refused] = afsubCall(RevokeTool::class, ['revocation' => $waiting['id'], 'revoke' => 1]);
+
+    expect($waiting)->toMatchArray(['status' => 'awaiting', 'proposed' => 12, 'source' => 'outside'])
+        ->and($error)->toBeFalse()
+        ->and($done)->toMatchArray(['revoke' => 7, 'revision' => 1])
+        ->and($again)->toBeTrue()
+        ->and($refused)->toMatchArray(['refusal' => 'revocation_decided']);
 });

@@ -166,6 +166,40 @@
             </tbody>
         </table>
 
+        @if($data['revocations'])
+        <h3>{{ $ui->t('ui_credits') }}</h3>
+        <table>
+            <thead><tr><th>{{ $ui->t('ui_credits_kind') }}</th><th>{{ $ui->t('ui_credits_refunded') }}</th><th>{{ $ui->t('ui_credits_proposed') }}</th>
+                <th>{{ $ui->t('ui_credits_decision') }}</th></tr></thead>
+            <tbody>
+            @foreach($data['revocations'] as $revocation)
+                <tr>
+                    <td>{{ $revocation['kind'] }} <span class="as-muted">({{ $ui->t('ui_credits_source_' . $revocation['source']) }})</span></td>
+                    <td>{{ $ui->money($revocation['refunded_minor'], $revocation['currency']) }}</td>
+                    <td>{{ $revocation['proposed'] }}</td>
+                    <td>
+                        @if($revocation['status'] === 'awaiting')
+                            <div class="as-alert" role="status">{{ $ui->t('ui_credits_awaiting') }}</div>
+                            @if($canRefund)
+                            <form method="post" action="{{ $ui->action('revoke') }}">
+                                <input type="hidden" name="_token" value="{{ $ui->csrf }}">
+                                <input type="hidden" name="subscription" value="{{ $data['id'] }}">
+                                <input type="hidden" name="revocation" value="{{ $revocation['id'] }}">
+                                <label>{{ $ui->t('ui_credits_revoke') }} <input type="number" name="revoke" min="0" max="1000" required value="{{ $revocation['proposed'] }}"></label>
+                                <label>{{ $ui->t('ui_reason') }} <input type="text" name="reason" maxlength="255"></label>
+                                <button type="submit">{{ $ui->t('ui_credits_confirm') }}</button>
+                            </form>
+                            @endif
+                        @else
+                            {{ $revocation['revoke'] }} · {{ $revocation['actor'] }} · {{ $ui->when($revocation['decided_at']) }}
+                        @endif
+                    </td>
+                </tr>
+            @endforeach
+            </tbody>
+        </table>
+        @endif
+
         <h3>{{ $ui->t('ui_timeline') }}</h3>
         <table>
             <tbody>
@@ -196,6 +230,10 @@
                 <h3>{{ $ui->t('ui_refund_end_now') }}</h3>
                 <p class="as-muted">{{ $ui->t('ui_refund_end_now_help') }}</p>
                 <label>{{ $ui->t('ui_reason') }} <input type="text" name="reason" required maxlength="255"></label>
+                @foreach($data['revoke_preview'] as $kind => $credits)
+                <label>{{ $ui->t('ui_credits_revoke_kind', ['kind' => $kind, 'quantity' => $credits['quantity']]) }}
+                    <input type="number" name="revoke[{{ $kind }}]" min="0" max="{{ $credits['quantity'] }}" value="{{ $credits['proposed'] }}"></label>
+                @endforeach
                 <button type="submit" class="as-danger">{{ $ui->t('ui_refund_end_now') }}</button>
             </form>
             @if(($data['withdrawal']['mode'] ?? null) === 'service')
@@ -206,6 +244,10 @@
                 <p class="as-muted">{{ $ui->t('ui_withdraw_help') }}</p>
                 <label>{{ $ui->t('ui_withdrawn_at') }} <input type="datetime-local" name="withdrawn_at" required></label>
                 <label>{{ $ui->t('ui_reason') }} <input type="text" name="reason" required maxlength="255"></label>
+                @foreach($data['revoke_preview'] as $kind => $credits)
+                <label>{{ $ui->t('ui_credits_revoke_kind', ['kind' => $kind, 'quantity' => $credits['quantity']]) }}
+                    <input type="number" name="revoke[{{ $kind }}]" min="0" max="{{ $credits['quantity'] }}" placeholder="{{ $ui->t('ui_credits_later') }}"></label>
+                @endforeach
                 <button type="submit" class="as-danger">{{ $ui->t('ui_withdraw') }}</button>
             </form>
             @endif

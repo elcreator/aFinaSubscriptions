@@ -17,7 +17,9 @@ class RefundTool extends DestructiveTool
 {
     protected function run(array $args): array
     {
-        return Container::getInstance()->make(Refunds::class)->endNow(self::string($args, 'subscription'), self::string($args, 'reason'), 'mcp')->toArray();
+        $revoke = isset($args['revoke']) && is_array($args['revoke']) ? $args['revoke'] : null;
+
+        return Container::getInstance()->make(Refunds::class)->endNow(self::string($args, 'subscription'), self::string($args, 'reason'), 'mcp', $revoke)->toArray();
     }
 
     /** @return array<string, JsonSchema> */
@@ -26,6 +28,7 @@ class RefundTool extends DestructiveTool
         return [
             'subscription' => $schema->string()->required()->description('Subscription id (uuid)'),
             'reason' => $schema->string()->required()->description('Why the money goes back; kept with the refund'),
+            'revoke' => $schema->object()->description('Credits to take back per allowance kind once the refund is confirmed, e.g. {"downloads": 1}; a kind left out takes the proposal (subscriptions.member: revoke_preview). Omitted: the refund waits for a credits decision (subscriptions.revoke)'),
         ];
     }
 }

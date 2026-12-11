@@ -31,6 +31,8 @@ final readonly class Settings
         public string $subscriptionMode = 'service',
         public int $retentionYears = 3, // LB-SK-CIVIL-101
         public bool $mailsEnabled = true,
+        public bool $memberMails = true,
+        public bool $operatorMails = true,
         public array $dunningDays = [0, 3],
         public string $accountUrl = '',
         public string $operatorEmail = '',
@@ -83,6 +85,8 @@ final readonly class Settings
             subscriptionMode: ($config['withdrawal']['subscription_mode'] ?? 'service') === 'content' ? 'content' : 'service',
             retentionYears: $int($config['withdrawal']['retention_years'] ?? null, 3, 1, 10),
             mailsEnabled: (bool) ($config['mails']['enabled'] ?? true),
+            memberMails: (bool) ($config['mails']['member'] ?? true),
+            operatorMails: (bool) ($config['mails']['operator'] ?? true),
             dunningDays: $days,
             accountUrl: preg_match('#^https?://#i', $account) ? substr($account, 0, 255) : '',
             operatorEmail: filter_var($operator, FILTER_VALIDATE_EMAIL) ? $operator : '',

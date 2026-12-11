@@ -97,44 +97,87 @@ it('settles a paid invoice that arrives before its subscription is known once th
         ->and(afsubMember()->level)->toBe('silver');
 });
 
-it('upgrades now through the provider, once per click, and gives the higher level only once the prorated invoice is settled', function () {
+it('upgrades through the provider only once the prorated invoice is paid, and refuses a second upgrade meanwhile', function () {
     $uuid = afsubActive();
 
     $first = afsubSubscriptions()->changePlan($uuid, 'gold-monthly', 'evo-web-user:42');
-    $again = afsubSubscriptions()->changePlan($uuid, 'gold-monthly', 'evo-web-user:42');
     afsubDeliver();
+    $pending = afsubRow($uuid);
 
-    expect([$first->action, $first->outcome, $again->outcome])->toBe(['change_now', 'confirmed', 'confirmed'])
-        ->and(array_column(afsubMock()->subscriptionCalls, 'method'))->toBe(['checkout', 'changePriceNow'])
-        ->and(afsubRow($uuid))->toMatchObject(['plan_code' => 'gold-monthly', 'granted_plan_code' => 'silver-monthly', 'status' => 'active',
-            'current_period_end' => AFSUB_PERIOD_END])
+    expect([$first->action, $first->outcome])->toBe(['change_now', 'pending'])
+        ->and(array_column(afsubMock()->subscriptionCalls, 'method'))->toBe(['checkout', 'changePriceWhenPaid'])
+        ->and($pending)->toMatchObject(['plan_code' => 'silver-monthly', 'granted_plan_code' => 'silver-monthly', 'status' => 'active',
+            'pending_update_plan_code' => 'gold-monthly', 'current_period_end' => AFSUB_PERIOD_END])
+        ->and($pending->pending_update_ref)->toStartWith('mock_in_upd_')
         ->and(afsubMember()->level)->toBe('silver')
         ->and(afsubEvents(MembershipContract::TYPE))->toHaveCount(1)
-        ->and(afsubSubscriptions()->forUser('test', 42)[0])->toMatchArray(['plan' => 'gold-monthly', 'level' => 'silver']);
+        ->and(afsubSubscriptions()->forUser('test', 42)[0])->toMatchArray(['plan' => 'silver-monthly', 'level' => 'silver', 'pending_upgrade' => 'gold-monthly'])
+        ->and(afsubRefusal(fn () => afsubSubscriptions()->changePlan($uuid, 'gold-monthly', 'evo-web-user:42')))->toBe('upgrade_pending');
 
-    afsubWebhook('evt_in_2', 'invoice.paid', afsubInvoice('in_2', $uuid, ['billing_reason' => 'update', 'amount_minor' => 800, 'price' => 'price_gold_m',
-        'period_start' => '2026-12-06T10:00:00.000Z', 'occurred_at' => '2026-12-06T10:00:30.000Z']));
+    afsubWebhook('evt_in_2', 'invoice.paid', afsubInvoice((string) $pending->pending_update_ref, $uuid, ['billing_reason' => 'update', 'amount_minor' => 800,
+        'price' => 'price_gold_m', 'period_start' => '2026-12-06T10:00:00.000Z', 'occurred_at' => '2026-12-06T10:00:30.000Z']));
+    afsubMock()->payUpdateInvoice('sub_1');
+    afsubWebhook('evt_sub_up', 'subscription.updated', afsubState($uuid, ['price' => 'price_gold_m', 'plan' => 'prod_gold', 'occurred_at' => '2026-12-06T10:00:40.000Z']));
     afsubDeliver();
 
-    expect(DB::table('afsub_periods')->where('invoice_ref', 'in_2')->first())->toMatchObject(['status' => 'allocated', 'plan_code' => 'gold-monthly', 'amount_minor' => 800])
-        ->and(afsubRow($uuid)->granted_plan_code)->toBe('gold-monthly')
+    expect(afsubPeriod((string) $pending->pending_update_ref))->toMatchObject(['status' => 'allocated', 'plan_code' => 'gold-monthly', 'amount_minor' => 800])
+        ->and(afsubRow($uuid))->toMatchObject(['plan_code' => 'gold-monthly', 'granted_plan_code' => 'gold-monthly', 'pending_update_ref' => null,
+            'pending_update_plan_code' => null])
         ->and(afsubMember()->level)->toBe('gold')
         ->and(afsubEvents(MembershipContract::TYPE)[1]->payload)->toMatchArray(['level' => 'gold', 'previous_level' => 'silver', 'reason' => 'upgraded',
-            'revision' => 2, 'changed_at' => '2026-12-06T10:00:30.000Z', 'plan_code' => 'gold-monthly'])
+            'revision' => 2, 'plan_code' => 'gold-monthly'])
         ->and(afsubEvents(AllowanceContract::TYPE))->toHaveCount(1)
         ->and(afsubEvents('PaymentCaptured'))->toHaveCount(2);
 });
 
-it('keeps the lower level when the prorated invoice of an upgrade fails, through the grace window', function () {
+it('keeps the paid plan, its level and no dunning when the top-up of an upgrade is not paid', function () {
     $uuid = afsubActive();
     afsubSubscriptions()->changePlan($uuid, 'gold-monthly', 'evo-web-user:42');
+    afsubDeliver();
+    $invoice = (string) afsubRow($uuid)->pending_update_ref;
+    afsubWebhook('evt_fail_up', 'invoice.payment_failed', ['payment_id' => 'pi_up', 'invoice_id' => $invoice, 'subscription_id' => 'sub_1', 'attempt' => 1,
+        'billing_reason' => 'update', 'failure_code' => 'card_declined', 'occurred_at' => '2026-12-06T10:00:10.000Z']);
+    afsubDeliver();
+
+    expect(afsubRow($uuid))->toMatchObject(['status' => 'active', 'plan_code' => 'silver-monthly', 'granted_plan_code' => 'silver-monthly',
+        'failing_since' => null, 'pending_update_plan_code' => 'gold-monthly'])
+        ->and(afsubMember())->toMatchObject(['level' => 'silver', 'past_due' => 0])
+        ->and(DB::table('afsub_history')->where('kind', 'failed')->value('to'))->toBe('update');
+
+    afsubAt('2026-12-10 10:00:00');
+    $this->app->make(\Elcreator\aFinaSubscriptions\Mail\Mails::class)->schedule();
+
+    expect(DB::table('afsub_mails')->where('kind', 'dunning')->count())->toBe(0);
+
+    // The provider dropped the unpaid update: the subscription can be upgraded again.
+    afsubWebhook('evt_sub_drop', 'subscription.updated', afsubState($uuid, ['occurred_at' => '2026-12-07T10:00:00.000Z']));
+    afsubDeliver();
+
+    expect(afsubRow($uuid)->pending_update_ref)->toBeNull();
+});
+
+it('tracks the failed top-up of an upgrade applied at once like any failure', function () {
+    $uuid = afsubActive();
+    afsubWebhook('evt_sub_gold', 'subscription.updated', afsubState($uuid, ['price' => 'price_gold_m', 'occurred_at' => '2026-12-06T10:00:00.000Z']));
     afsubWebhook('evt_fail_up', 'invoice.payment_failed', ['payment_id' => 'pi_up', 'invoice_id' => 'in_up', 'subscription_id' => 'sub_1', 'attempt' => 1,
-        'failure_code' => 'card_declined', 'occurred_at' => '2026-12-06T10:00:10.000Z']);
+        'billing_reason' => 'update', 'failure_code' => 'card_declined', 'occurred_at' => '2026-12-06T10:00:10.000Z']);
+    afsubDeliver();
+
+    expect(afsubRow($uuid))->toMatchObject(['pending_update_ref' => null, 'failing_since' => '2026-12-06T10:00:10.000Z']);
+});
+
+it('keeps the lower level through the grace window when a provider that bills an unpaid upgrade reports it past due', function () {
+    // A provider without ChangesPriceWhenPaid: the new price is reported at once and its top-up fails.
+    $uuid = afsubActive();
+    afsubWebhook('evt_sub_gold', 'subscription.updated', afsubState($uuid, ['price' => 'price_gold_m', 'occurred_at' => '2026-12-06T10:00:00.000Z']));
+    afsubWebhook('evt_fail_up', 'invoice.payment_failed', ['payment_id' => 'pi_up', 'invoice_id' => 'in_up', 'subscription_id' => 'sub_1', 'attempt' => 1,
+        'billing_reason' => 'update', 'failure_code' => 'card_declined', 'occurred_at' => '2026-12-06T10:00:10.000Z']);
     afsubWebhook('evt_sub_pd', 'subscription.updated', afsubState($uuid, ['status' => 'past_due', 'price' => 'price_gold_m',
         'occurred_at' => '2026-12-06T10:00:20.000Z']));
     afsubDeliver();
 
-    expect(afsubRow($uuid))->toMatchObject(['status' => 'past_due', 'plan_code' => 'gold-monthly', 'granted_plan_code' => 'silver-monthly'])
+    expect(afsubRow($uuid))->toMatchObject(['status' => 'past_due', 'plan_code' => 'gold-monthly', 'granted_plan_code' => 'silver-monthly',
+        'past_due_since' => '2026-12-06T10:00:10.000Z'])
         ->and(afsubMember())->toMatchObject(['level' => 'silver', 'past_due' => 1]);
 });
 

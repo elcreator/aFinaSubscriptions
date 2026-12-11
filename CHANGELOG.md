@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A plan change within a level (monthly to yearly) publishes `MembershipLevelChanged` with a new revision, the same level and reason `plan_changed`.
+- With `upgrade.grant_on = paid` and a capable provider (aFina `ChangesPriceWhenPaid`), an upgrade moves the price only once its prorated invoice is paid; the old plan bills meanwhile, another upgrade waits (`upgrade_pending`), a failed top-up starts no grace window or dunning.
+- `AllowanceRevoked` v1: after a confirmed refund a manager decides how many credits to take back; the package proposes them in proportion to the refund, rounded down. Refund forms and `subscriptions.refund` take the decision; a refund made elsewhere waits on the member page; MCP `subscriptions.revoke`.
+- Consumer `afinasubscriptions/<env>/refunds.v1` of `PaymentRefunded` and `RefundRequestDecided`.
+- Buyer mails: a confirmed refund (amount, full or partial, bank delay, access ended, credits taken back) and the decision of a refund request. `mails.member` and `mails.operator` switch member mails and operator alerts apart.
+- `Refunds::requestWithdrawal()` files the member's withdrawal as an aFina refund request with the consent and waiver evidence; an approval ends access and stops billing.
+
 - Manager module Subscriptions: Plans, Subscribers and a member page with paid periods, refunds, mails and the history.
 - Permissions `subscriptions_view`, `subscriptions_manage` and `subscriptions_refund`; the role Membership manager sees subscribers, payments and deliveries without refunds.
 - Refund last invoice and end now, with a reason, through aFina's PaymentRefunder: one refund per period, never twice, also after a refund made in the provider's dashboard. Access ends at once and stays ended.

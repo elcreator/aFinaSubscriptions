@@ -10,7 +10,7 @@ use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 
 /**
  * Contract v1 of `MembershipLevelChanged`: a subscriber's level from subscriptions, published through the aFina
- * outbox when the level or the payment flag changes. Subject: entity type `member`, id `<environment>:<user id>`,
+ * outbox when the level, the payment flag or the plan giving the level changes. Subject: entity type `member`, id `<environment>:<user id>`,
  * so one member's events share an aggregate and arrive in order; `revision` counts them per member.
  *
  * - `local_user_id` the web user id as digits; `environment` live or test (fan-out follows it);
@@ -34,7 +34,10 @@ final class MembershipContract
     public const RECOVERED = 'recovered';
     public const ENDED = 'ended';
     public const GRACE_EXPIRED = 'grace_expired';
-    public const REASONS = [self::SUBSCRIBED, self::UPGRADED, self::DOWNGRADED, self::PAST_DUE, self::RECOVERED, self::ENDED, self::GRACE_EXPIRED];
+    /** Same level and payment flag, another plan or subscription gives it. */
+    public const PLAN_CHANGED = 'plan_changed';
+    public const REASONS = [self::SUBSCRIBED, self::UPGRADED, self::DOWNGRADED, self::PAST_DUE, self::RECOVERED, self::ENDED, self::GRACE_EXPIRED,
+        self::PLAN_CHANGED];
 
     public const MEMBERS = ['local_user_id', 'environment', 'level', 'previous_level', 'past_due', 'reason', 'revision', 'changed_at',
         'subscription_id', 'plan_code', 'access_until'];

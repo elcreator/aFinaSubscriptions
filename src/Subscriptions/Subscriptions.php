@@ -170,7 +170,8 @@ final class Subscriptions
 
     /**
      * Moves the subscription to another plan: a higher level, or a longer interval of the same level, now with a
-     * prorated invoice by the provider; a lower one at the period end, scheduled at the provider. Choosing the
+     * prorated invoice by the provider, which with upgrade.grant_on = paid and a capable provider moves the price only
+     * once that invoice is paid (a second upgrade waits for it); a lower one at the period end, scheduled at the provider. Choosing the
      * current plan while a change is scheduled drops that change.
      *
      * @throws SubscriptionRefused
@@ -213,7 +214,15 @@ final class Subscriptions
         }
 
         if ($direction > 0) {
-            return $this->result(CommandResult::CHANGE_NOW, $row, $recurring->changePriceNow($context, (string) $row->subscription_ref, $price, $key('now')));
+            if ($row->pending_update_ref !== null) {
+                throw new SubscriptionRefused('upgrade_pending');
+            }
+
+            // The provider moves the price only once the prorated top-up is paid (K51b); else the level waits for it here.
+            $whenPaid = $this->settings->grantOn === 'paid' && $recurring->canChangePriceWhenPaid($context);
+
+            return $this->result(CommandResult::CHANGE_NOW, $row,
+                $recurring->changePriceNow($context, (string) $row->subscription_ref, $price, $key($whenPaid ? 'paid' : 'now'), $whenPaid));
         }
 
         if ($row->pending_plan_code === $target->code) {
@@ -286,6 +295,7 @@ final class Subscriptions
             'cancel_at_period_end' => (bool) $row->cancel_at_period_end,
             'pending_plan' => $row->pending_plan_code,
             'pending_effective_at' => $row->pending_effective_at,
+            'pending_upgrade' => $row->pending_update_plan_code,
             'grace_until' => in_array($row->status, Status::DUNNING, true) ? $row->grace_until : null,
             'ended_at' => $row->ended_at,
         ], array_reverse($this->store->forUser($environment, (string) $userId)));

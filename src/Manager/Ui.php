@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFinaSubscriptions\Manager;
 
+use Elcreator\aFinaSubscriptions\Support\Amount;
 use Illuminate\Contracts\Translation\Translator;
 
 /** What the module views need besides their data: translations, links and the CSRF token. */
@@ -35,7 +36,7 @@ final class Ui
     /** Minor units as an amount with its currency, e.g. `6.90 EUR`. */
     public function money(int $minor, string $currency): string
     {
-        return number_format($minor / 100, 2, '.', '') . ' ' . $currency;
+        return Amount::format($minor, $currency);
     }
 
     /** A stored time as the manager reads it, in UTC. */

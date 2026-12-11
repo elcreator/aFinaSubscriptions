@@ -10,11 +10,14 @@ use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Refunds\PaymentRefunder;
+use Elcreator\aFina\Finance\Refunds\RefundRequests;
+use Elcreator\aFina\Payments\RefundRequestException;
 use Elcreator\aFina\Finance\Refunds\RefundInstruction;
 use Elcreator\aFina\Finance\Refunds\RefundQueries;
 use Elcreator\aFina\Finance\Refunds\RefundRefusedException;
 use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
+use Elcreator\aFinaSubscriptions\History\History;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Security\Gate;
 use Elcreator\aFinaSubscriptions\Subscriptions\StateApplier;
@@ -23,6 +26,7 @@ use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Time;
 use Elcreator\aFinaSubscriptions\Ticker;
+use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
 use Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -92,6 +96,7 @@ final class Refunds
      * @param \Closure(): RefundQueries $queries
      * @param \Closure(): RecurringPayments $recurring
      * @param \Closure(): ConnectionRepository $connections
+     * @param (\Closure(): RefundRequests)|null $requests
      */
     public function __construct(
         private SubscriptionStore $store,
@@ -103,17 +108,152 @@ final class Refunds
         private \Closure $queries,
         private \Closure $recurring,
         private \Closure $connections,
+        private ?\Closure $requests = null,
+        private ?Consents $consents = null,
+        private ?History $history = null,
     ) {
+    }
+
+    /**
+     * The member's own withdrawal in the service-mode window (LB-SK-CONSUMER-20A), declared now on the site: becomes an
+     * aFina refund request (K51d, `withdrawal`) of the pro-rata rest of the first period, which a manager decides. Nothing
+     * is refunded and access stays until then; an approval ends access (approvedWithdrawal()). A repeat returns the same
+     * request. When nothing is left to refund (earlier refunds cover the pro-rata rest) the kernel takes no request:
+     * the withdrawal is recorded in the member's history (`recorded`, no request id) and a manager carries it out with
+     * withdraw() at its time, which ends access and cancels billing without any refund.
+     *
+     * @return array{request_id: ?string, status: string, amount_minor: int, currency: string, withdrawn_at?: string}
+     * @throws SubscriptionRefused
+     */
+    public function requestWithdrawal(string $subscriptionId, int $userId): array
+    {
+        $row = $this->store->findByUuid($subscriptionId);
+
+        if ($row === null || (string) $row->local_user_id !== (string) $userId || $this->requests === null) {
+            throw new SubscriptionRefused('not_found');
+        }
+
+        $key = 'withdrawal:' . $row->uuid;
+        // A repeat returns the request filed first: its amount, counted from an earlier time, would differ now.
+        $filed = ($this->requests)()->findByKey(RefundEvents::SOURCE, $key);
+
+        if ($filed !== null) {
+            return ['request_id' => $filed->id, 'status' => $filed->status, 'amount_minor' => $filed->amountMinor, 'currency' => $filed->currency];
+        }
+
+        $notice = DB::table(History::TABLE)->where('subscription_id', $row->id)->where('kind', History::WITHDRAWAL)->orderBy('id')->first();
+
+        if ($notice !== null) {
+            return $this->recordedWithdrawal($notice);
+        }
+
+        $withdrawnAt = $this->clock->now();
+        $state = $this->window->state($subscriptionId, $withdrawnAt);
+
+        if (($state['mode'] ?? null) === 'content') {
+            throw new SubscriptionRefused('withdrawal_waived');
+        }
+
+        $due = $this->window->proRata($subscriptionId, $withdrawnAt) ?? throw new SubscriptionRefused('withdrawal_closed');
+        $period = DB::table(PeriodSettler::TABLE)->where('uuid', $due['period_id'])->first() ?? throw new SubscriptionRefused('nothing_to_refund');
+        $amount = max(0, min((int) $due['refund_minor'], (int) $period->amount_minor) - $this->held($period));
+
+        if ($amount === 0 && $this->history !== null && in_array($period->status, PeriodSettler::ACCEPTED, true)) {
+            $id = $this->history->record((int) $row->id, $withdrawnAt, History::WITHDRAWAL, null, (string) $period->uuid, 'member:' . $userId);
+
+            return $this->recordedWithdrawal(DB::table(History::TABLE)->where('id', $id)->first());
+        }
+
+        if ($amount === 0 || $period->status !== PeriodSettler::ALLOCATED) {
+            throw new SubscriptionRefused('nothing_to_refund');
+        }
+
+        $consent = $this->consents?->forSubscription((int) $row->id);
+        // References and flags only: the kernel shows note and evidence to managers.
+        $evidence = array_filter([
+            'withdrawn_at' => $withdrawnAt,
+            'subscription' => (string) $row->uuid,
+            'period' => (string) $period->uuid,
+            'consent_mode' => $consent['mode'] ?? null,
+            'consent_text_version' => $consent['text_version'] ?? null,
+            'consent_accepted_at' => $consent['accepted_at'] ?? null,
+            // The service box asks for access at once; only the content box waives the right (never filed: refused above).
+            'immediate_start_requested' => $consent !== null,
+            'waiver_acknowledged' => ($consent['mode'] ?? null) === 'content',
+            'pro_rata_charge_minor' => (int) $due['charge_minor'],
+        ], static fn ($v) => $v !== null);
+
+        try {
+            $request = ($this->requests)()->create((string) $period->payment_id, $amount, 'withdrawal', 'customer', RefundEvents::SOURCE,
+                $key, 'Withdrawal of subscription ' . $row->uuid . ' (aFinaSubscriptions)', $evidence);
+        } catch (RefundRequestException $e) {
+            throw new SubscriptionRefused('refund_request_refused', $e->reason);
+        }
+
+        return ['request_id' => $request->id, 'status' => $request->status, 'amount_minor' => $request->amountMinor, 'currency' => $request->currency];
+    }
+
+    /** @return array{request_id: null, status: string, amount_minor: int, currency: string, withdrawn_at: string} */
+    private function recordedWithdrawal(object $notice): array
+    {
+        $currency = DB::table(PeriodSettler::TABLE)->where('uuid', (string) $notice->to)->value('currency');
+
+        return ['request_id' => null, 'status' => 'recorded', 'amount_minor' => 0, 'currency' => (string) $currency, 'withdrawn_at' => (string) $notice->at];
+    }
+
+    /**
+     * A manager approved the member's withdrawal request and the kernel sent its refund: access ends now, the refund is
+     * recorded as this period's withdrawal (key of the request) and the provider is asked to cancel; the tick asks again
+     * if this stops in between. A period with a refund recorded already keeps it and only ends access and asks the cancel.
+     *
+     * @return string the provider cancel state
+     */
+    public function approvedWithdrawal(object $period, string $requestId, ?string $refundId, string $refundStatus, int $amountMinor, string $decidedBy,
+        string $at): string
+    {
+        $row = $this->store->find((int) $period->subscription_id) ?? throw new SubscriptionRefused('not_found');
+        $actor = substr('refund_request:' . $decidedBy, 0, 64);
+        DB::table(self::TABLE)->insertOrIgnore([
+            'uuid' => (string) Str::uuid(),
+            'subscription_id' => $row->id,
+            'period_id' => $period->id,
+            'kind' => self::WITHDRAWAL,
+            'payment_id' => (string) $period->payment_id,
+            'due_minor' => $amountMinor,
+            'amount_minor' => $amountMinor,
+            'currency' => (string) $period->currency,
+            'attempt' => 1,
+            'idempotency_key' => RefundEvents::REQUEST_KEY . $requestId,
+            'reason' => 'Refund request ' . $requestId,
+            'actor_id' => $actor,
+            'status' => $refundStatus,
+            'refund_id' => $refundId,
+            'created_at' => Carbon::now(),
+            'updated_at' => Carbon::now(),
+        ]);
+        $refund = DB::table(self::TABLE)->where('period_id', $period->id)->first();
+        $row = $this->applier->revoke((int) $row->id, $at, 'withdrawn', $actor);
+
+        // The period's earlier refund stays as it is (no money moves here), but billing must stop now that access ended.
+        if ($refund->idempotency_key !== RefundEvents::REQUEST_KEY . $requestId) {
+            return $this->cancel($row, $refund, $actor);
+        }
+
+        DB::table(self::TABLE)->where('id', $refund->id)->whereNull('ended_access_at')->update(['ended_access_at' => (string) $row->revoked_at]);
+
+        return $this->cancel($row, DB::table(self::TABLE)->where('id', $refund->id)->first(), $actor);
     }
 
     /**
      * Refunds the last accepted period with a charge and ends access now.
      *
      * @param string $channel manager or mcp, for the actor
+     * @param array<string, int>|null $revoke credits to take back per allowance kind once the refund is confirmed (a
+     *        kind left out takes the proposal); null: the refund waits for a credits decision (Revocations)
      * @throws SubscriptionRefused
      * @throws \Elcreator\aFinaSubscriptions\Security\Forbidden
      */
-    public function endNow(string $subscriptionId, string $reason, string $channel = 'manager'): RefundReceipt
+    public function endNow(string $subscriptionId, string $reason, string $channel = 'manager', ?array $revoke = null): RefundReceipt
     {
         $this->gate->requireRefund();
         $reason = self::reason($reason);
@@ -122,7 +262,7 @@ final class Refunds
             ->where('amount_minor', '>', 0)->orderByRaw('coalesce(period_start, paid_at) desc')->orderByDesc('id')->first()
             ?? throw new SubscriptionRefused('nothing_to_refund');
 
-        return $this->run($row, $period, self::END_NOW, (int) $period->amount_minor, $reason, $this->gate->actorId($channel), null);
+        return $this->run($row, $period, self::END_NOW, (int) $period->amount_minor, $reason, $this->gate->actorId($channel), null, self::credits($revoke, $period));
     }
 
     /**
@@ -132,7 +272,7 @@ final class Refunds
      * @throws SubscriptionRefused
      * @throws \Elcreator\aFinaSubscriptions\Security\Forbidden
      */
-    public function withdraw(string $subscriptionId, string $withdrawnAt, string $reason, string $channel = 'manager'): RefundReceipt
+    public function withdraw(string $subscriptionId, string $withdrawnAt, string $reason, string $channel = 'manager', ?array $revoke = null): RefundReceipt
     {
         $this->gate->requireRefund();
         $reason = self::reason($reason);
@@ -151,7 +291,7 @@ final class Refunds
         $due = $this->window->proRata($subscriptionId, $withdrawnAt) ?? throw new SubscriptionRefused('withdrawal_closed');
         $period = DB::table(PeriodSettler::TABLE)->where('uuid', $due['period_id'])->first() ?? throw new SubscriptionRefused('nothing_to_refund');
 
-        return $this->run($row, $period, self::WITHDRAWAL, (int) $due['refund_minor'], $reason, $this->gate->actorId($channel), $withdrawnAt);
+        return $this->run($row, $period, self::WITHDRAWAL, (int) $due['refund_minor'], $reason, $this->gate->actorId($channel), $withdrawnAt, self::credits($revoke, $period));
     }
 
     /**
@@ -171,7 +311,7 @@ final class Refunds
         $refund = DB::table(self::TABLE)->where('period_id', $period->id)->first() ?? throw new SubscriptionRefused('nothing_to_retry');
 
         return $this->run($row, $period, (string) $refund->kind, (int) ($refund->due_minor ?? $refund->amount_minor), (string) $refund->reason,
-            $this->gate->actorId($channel), $refund->withdrawn_at === null ? null : (string) $refund->withdrawn_at);
+            $this->gate->actorId($channel), $refund->withdrawn_at === null ? null : (string) $refund->withdrawn_at, $refund->revoke === null ? null : (string) $refund->revoke);
     }
 
     /** @return list<object> the package refunds of a subscription, oldest first */
@@ -180,9 +320,9 @@ final class Refunds
         return DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->orderBy('id')->get()->all();
     }
 
-    private function run(object $row, object $period, string $kind, int $wanted, string $reason, string $actor, ?string $withdrawnAt): RefundReceipt
+    private function run(object $row, object $period, string $kind, int $wanted, string $reason, string $actor, ?string $withdrawnAt, ?string $revoke): RefundReceipt
     {
-        $refund = $this->intent($row, $period, $kind, $wanted, $reason, $actor, $withdrawnAt);
+        $refund = $this->intent($row, $period, $kind, $wanted, $reason, $actor, $withdrawnAt, $revoke);
 
         // One refund row per period: a refund of the other kind recorded already is neither returned as this one nor topped up.
         if ($refund->kind !== $kind) {
@@ -213,7 +353,7 @@ final class Refunds
     }
 
     /** The period's refund row: claimed now, or the one written before; a refused or failed one is renewed. */
-    private function intent(object $row, object $period, string $kind, int $wanted, string $reason, string $actor, ?string $withdrawnAt): object
+    private function intent(object $row, object $period, string $kind, int $wanted, string $reason, string $actor, ?string $withdrawnAt, ?string $revoke): object
     {
         $existing = DB::table(self::TABLE)->where('period_id', $period->id)->first();
 
@@ -241,6 +381,7 @@ final class Refunds
             'reason' => $reason,
             'actor_id' => substr($actor, 0, 64),
             'withdrawn_at' => $withdrawnAt,
+            'revoke' => $revoke,
             'status' => $amount > 0 ? self::INTENT : self::COVERED,
             'refund_id' => null,
             'error_code' => null,
@@ -605,6 +746,44 @@ final class Refunds
         return $this->record($refund)?->status ?? (string) $refund->status;
     }
 
+    /**
+     * Links the period's own refund still lacking its kernel id to $refundId when the kernel's record of that refund
+     * carries the row's key, however long the answer took: the linked row; false when the record carries another key
+     * (not this refund); null without such a row, record or key.
+     */
+    public function link(object $period, string $refundId): object|false|null
+    {
+        $open = DB::table(self::TABLE)->where('period_id', $period->id)->whereNull('refund_id')
+            ->whereIn('status', [self::INTENT, RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN])->first();
+
+        if ($open === null) {
+            return null;
+        }
+
+        foreach (($this->queries)()->forPayment((string) $open->payment_id) as $record) {
+            if ($record->uuid !== $refundId) {
+                continue;
+            }
+
+            // A refund recorded from a provider fact carries no key: the caller's waiting window decides, as before.
+            if ($record->idempotencyKey === null) {
+                return null;
+            }
+
+            if ($record->idempotencyKey !== $open->idempotency_key) {
+                return false;
+            }
+
+            // Only the attempt as read: ask() records the same id once its answer comes.
+            DB::table(self::TABLE)->where('id', $open->id)->whereNull('refund_id')->where('idempotency_key', $open->idempotency_key)
+                ->update(['refund_id' => $refundId, 'updated_at' => Carbon::now()]);
+
+            return DB::table(self::TABLE)->where('refund_id', $refundId)->first() ?? false;
+        }
+
+        return null;
+    }
+
     /** aFina's record of a package refund the kernel took, or null. */
     private function record(object $refund): ?object
     {
@@ -615,6 +794,34 @@ final class Refunds
         }
 
         return null;
+    }
+
+    /**
+     * The manager's credits decision as stored: kind => units from 0 to what is left of the period's allowance of that
+     * kind, or null to decide once the refund is confirmed. Checked before anything is refunded.
+     *
+     * @param array<string, mixed>|null $revoke
+     * @throws SubscriptionRefused
+     */
+    private static function credits(?array $revoke, object $period): ?string
+    {
+        if ($revoke === null) {
+            return null;
+        }
+
+        $clean = [];
+
+        foreach ($revoke as $kind => $units) {
+            $left = is_string($kind) ? Revocations::left((int) $period->id, $kind) : null;
+
+            if ($left === null || filter_var($units, FILTER_VALIDATE_INT) === false || (int) $units < 0 || (int) $units > $left) {
+                throw new SubscriptionRefused('revoke_out_of_range');
+            }
+
+            $clean[$kind] = (int) $units;
+        }
+
+        return json_encode($clean, JSON_FORCE_OBJECT);
     }
 
     private static function reason(string $reason): string
