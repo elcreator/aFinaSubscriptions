@@ -110,10 +110,12 @@ final class Refunds
      * Refunds the last accepted period with a charge and ends access now.
      *
      * @param string $channel manager or mcp, for the actor
+     * @param array<string, int>|null $revoke credits to take back per allowance kind once the refund is confirmed (a
+     *        kind left out takes the proposal); null: the refund waits for a credits decision (Revocations)
      * @throws SubscriptionRefused
      * @throws \Elcreator\aFinaSubscriptions\Security\Forbidden
      */
-    public function endNow(string $subscriptionId, string $reason, string $channel = 'manager'): RefundReceipt
+    public function endNow(string $subscriptionId, string $reason, string $channel = 'manager', ?array $revoke = null): RefundReceipt
     {
         $this->gate->requireRefund();
         $reason = self::reason($reason);
@@ -122,7 +124,7 @@ final class Refunds
             ->where('amount_minor', '>', 0)->orderByRaw('coalesce(period_start, paid_at) desc')->orderByDesc('id')->first()
             ?? throw new SubscriptionRefused('nothing_to_refund');
 
-        return $this->run($row, $period, self::END_NOW, (int) $period->amount_minor, $reason, $this->gate->actorId($channel), null);
+        return $this->run($row, $period, self::END_NOW, (int) $period->amount_minor, $reason, $this->gate->actorId($channel), null, self::credits($revoke));
     }
 
     /**
@@ -132,7 +134,7 @@ final class Refunds
      * @throws SubscriptionRefused
      * @throws \Elcreator\aFinaSubscriptions\Security\Forbidden
      */
-    public function withdraw(string $subscriptionId, string $withdrawnAt, string $reason, string $channel = 'manager'): RefundReceipt
+    public function withdraw(string $subscriptionId, string $withdrawnAt, string $reason, string $channel = 'manager', ?array $revoke = null): RefundReceipt
     {
         $this->gate->requireRefund();
         $reason = self::reason($reason);
@@ -151,7 +153,7 @@ final class Refunds
         $due = $this->window->proRata($subscriptionId, $withdrawnAt) ?? throw new SubscriptionRefused('withdrawal_closed');
         $period = DB::table(PeriodSettler::TABLE)->where('uuid', $due['period_id'])->first() ?? throw new SubscriptionRefused('nothing_to_refund');
 
-        return $this->run($row, $period, self::WITHDRAWAL, (int) $due['refund_minor'], $reason, $this->gate->actorId($channel), $withdrawnAt);
+        return $this->run($row, $period, self::WITHDRAWAL, (int) $due['refund_minor'], $reason, $this->gate->actorId($channel), $withdrawnAt, self::credits($revoke));
     }
 
     /**
@@ -171,7 +173,7 @@ final class Refunds
         $refund = DB::table(self::TABLE)->where('period_id', $period->id)->first() ?? throw new SubscriptionRefused('nothing_to_retry');
 
         return $this->run($row, $period, (string) $refund->kind, (int) ($refund->due_minor ?? $refund->amount_minor), (string) $refund->reason,
-            $this->gate->actorId($channel), $refund->withdrawn_at === null ? null : (string) $refund->withdrawn_at);
+            $this->gate->actorId($channel), $refund->withdrawn_at === null ? null : (string) $refund->withdrawn_at, $refund->revoke === null ? null : (string) $refund->revoke);
     }
 
     /** @return list<object> the package refunds of a subscription, oldest first */
@@ -180,9 +182,9 @@ final class Refunds
         return DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->orderBy('id')->get()->all();
     }
 
-    private function run(object $row, object $period, string $kind, int $wanted, string $reason, string $actor, ?string $withdrawnAt): RefundReceipt
+    private function run(object $row, object $period, string $kind, int $wanted, string $reason, string $actor, ?string $withdrawnAt, ?string $revoke): RefundReceipt
     {
-        $refund = $this->intent($row, $period, $kind, $wanted, $reason, $actor, $withdrawnAt);
+        $refund = $this->intent($row, $period, $kind, $wanted, $reason, $actor, $withdrawnAt, $revoke);
 
         // One refund row per period: a refund of the other kind recorded already is neither returned as this one nor topped up.
         if ($refund->kind !== $kind) {
@@ -213,7 +215,7 @@ final class Refunds
     }
 
     /** The period's refund row: claimed now, or the one written before; a refused or failed one is renewed. */
-    private function intent(object $row, object $period, string $kind, int $wanted, string $reason, string $actor, ?string $withdrawnAt): object
+    private function intent(object $row, object $period, string $kind, int $wanted, string $reason, string $actor, ?string $withdrawnAt, ?string $revoke): object
     {
         $existing = DB::table(self::TABLE)->where('period_id', $period->id)->first();
 
@@ -241,6 +243,7 @@ final class Refunds
             'reason' => $reason,
             'actor_id' => substr($actor, 0, 64),
             'withdrawn_at' => $withdrawnAt,
+            'revoke' => $revoke,
             'status' => $amount > 0 ? self::INTENT : self::COVERED,
             'refund_id' => null,
             'error_code' => null,
@@ -615,6 +618,32 @@ final class Refunds
         }
 
         return null;
+    }
+
+    /**
+     * The manager's credits decision as stored: kind => units from 0 to 1000, or null to decide once the refund is confirmed.
+     *
+     * @param array<string, mixed>|null $revoke
+     * @throws SubscriptionRefused
+     */
+    private static function credits(?array $revoke): ?string
+    {
+        if ($revoke === null) {
+            return null;
+        }
+
+        $clean = [];
+
+        foreach ($revoke as $kind => $units) {
+            if (!is_string($kind) || !preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/D', $kind) || filter_var($units, FILTER_VALIDATE_INT) === false
+                || (int) $units < 0 || (int) $units > 1000) {
+                throw new SubscriptionRefused('revoke_out_of_range');
+            }
+
+            $clean[$kind] = (int) $units;
+        }
+
+        return json_encode($clean, JSON_FORCE_OBJECT);
     }
 
     private static function reason(string $reason): string

@@ -22,10 +22,53 @@ return new class extends Migration
                 $table->string('pending_update_plan_code', 64)->nullable();
             });
         }
+
+        if (!Schema::hasColumn('afsub_refunds', 'revoke')) {
+            Schema::table('afsub_refunds', function (Blueprint $table) {
+                // The manager's credits decision (JSON kind => units), applied once the refund is confirmed; null: decide later.
+                $table->string('revoke', 1024)->nullable();
+            });
+        }
+
+        if (!Schema::hasTable('afsub_revocations')) {
+            Schema::create('afsub_revocations', function (Blueprint $table) {
+                $table->id();
+                $table->uuid('uuid')->unique();
+                $table->unsignedBigInteger('subscription_id');
+                $table->unsignedBigInteger('period_id');
+                $table->string('allowance_id', 128);
+                $table->string('kind', 64);
+                $table->string('refund_id', 36);
+                $table->string('source', 16);
+                $table->unsignedBigInteger('refunded_minor');
+                $table->unsignedInteger('proposed');
+                $table->unsignedInteger('revoke')->nullable();
+                $table->string('status', 16);
+                $table->string('actor_id', 64)->nullable();
+                $table->string('reason', 255)->nullable();
+                $table->unsignedInteger('revision')->nullable();
+                $table->string('event_id', 36)->nullable();
+                $table->string('observed_at', 24);
+                $table->string('decided_at', 24)->nullable();
+                $table->timestamps();
+                $table->unique(['refund_id', 'allowance_id']);
+                $table->index(['subscription_id', 'id']);
+                $table->index(['allowance_id', 'status']);
+                $table->index('status');
+            });
+        }
     }
 
     public function down(): void
     {
+        Schema::dropIfExists('afsub_revocations');
+
+        if (Schema::hasColumn('afsub_refunds', 'revoke')) {
+            Schema::table('afsub_refunds', function (Blueprint $table) {
+                $table->dropColumn('revoke');
+            });
+        }
+
         if (Schema::hasColumn('afsub_subscriptions', 'pending_update_ref')) {
             Schema::table('afsub_subscriptions', function (Blueprint $table) {
                 $table->dropColumn(['pending_update_ref', 'pending_update_plan_code']);

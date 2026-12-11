@@ -14,6 +14,7 @@ use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFinaSubscriptions\Console\TickCommand;
 use Elcreator\aFinaSubscriptions\Delivery\KernelEventsSubscriber;
+use Elcreator\aFinaSubscriptions\Delivery\RefundEventsSubscriber;
 use Elcreator\aFinaSubscriptions\History\History;
 use Elcreator\aFinaSubscriptions\Mail\EvoMailer;
 use Elcreator\aFinaSubscriptions\Mail\EvoRecipients;
@@ -28,6 +29,8 @@ use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
+use Elcreator\aFinaSubscriptions\Refunds\RefundEvents;
+use Elcreator\aFinaSubscriptions\Refunds\Revocations;
 use Elcreator\aFinaSubscriptions\SCommerce\SCommercePeriodOrders;
 use Elcreator\aFinaSubscriptions\Security\Gate;
 use Elcreator\aFinaSubscriptions\Subscriptions\Checkouts;
@@ -128,6 +131,12 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             static fn () => $app->make(RecurringPayments::class),
             static fn () => $app->make(ConnectionRepository::class),
         ));
+        $this->app->singleton(Revocations::class, static function ($app) {
+            Outbox::assertJoins($app->make(EventPublisher::class));
+
+            return new Revocations($app->make(SubscriptionStore::class), $app->make(EventPublisher::class));
+        });
+        $this->app->singleton(RefundEvents::class, static fn ($app) => new RefundEvents($app->make(Revocations::class), $app->make(Clock::class)));
         $this->app->singleton(Reads::class, static fn ($app) => new Reads(
             $app->make(PlanCatalog::class),
             $app->make(PriceRefs::class),
@@ -236,6 +245,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
 
         foreach (['live', 'test'] as $environment) {
             (new KernelEventsSubscriber($environment, static fn () => $app->make(StateApplier::class)))->register($registry, $app['config']);
+            (new RefundEventsSubscriber($environment, static fn () => $app->make(RefundEvents::class)))->register($registry, $app['config']);
         }
     }
 }
