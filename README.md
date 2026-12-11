@@ -1,6 +1,6 @@
 # aFinaSubscriptions
 
-aFinaSubscriptions helps Evolution CMS shop owners sell memberships and recurring plans without writing billing code, by keeping each subscription's state, turning every paid period into an order and publishing the member's level and allowances through aFina's recurring payments API.
+aFinaSubscriptions helps Evolution CMS shop owners sell memberships and recurring plans without writing billing code, by keeping each subscription's state, turning every paid period into an order and publishing the member's level and allowances through [aFina](https://github.com/elcreator/aFina)'s recurring payments API.
 
 Plans and membership levels are listed in config. Payment providers are reached only through aFina (K48). The package never charges anyone itself: it publishes a level, and the consuming package decides what that level unlocks.
 
