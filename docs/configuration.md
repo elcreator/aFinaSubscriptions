@@ -32,7 +32,7 @@ An invalid plan config makes the consumer fail permanently with `CONFIG_INVALID`
 | --- | --- |
 | File | Every key in the tables below. Override them in `core/custom/config/cms/settings/aFinaSubscriptions.php`; it is merged over the defaults in `config/aFinaSubscriptions.php`. Set only the keys you change. |
 | Environment variables | None. The package reads no environment variable. Use the file, and put no credentials in it: the payment connection holds them in aFina. |
-| Manager | No settings screen. The Subscriptions module only shows data (see [Manager module](manager.md)). Permissions are set per role (see below). |
+| Manager | No settings screen. The Subscriptions module shows data; with both refund permissions it also has refund and withdrawal forms that return money and end access (see [Manager module](manager.md)). Permissions are set per role (see below). |
 | aFina mapping | `plan_price` per connection: the provider price of a plan, with the plan code as the key. It wins over `price_refs`. |
 | Language file | `withdrawal_text_service` and `withdrawal_text_content` (the checkout box). Bump `withdrawal.text_version` when you change the text. |
 
@@ -52,7 +52,7 @@ A number outside its stated range is moved to the nearest limit: `withdrawal.ret
 | `connections.live` | string or null, `null` | aFina connection id for live subscriptions. |
 | `connections.test` | string or null, `null` | aFina connection id for test subscriptions. |
 | `grace_days` | int 0-90, `7` | Days of access kept after a renewal fails, counted from the first failed attempt. |
-| `renewal_wait_hours` | int 0-168, `24` | Hours of access kept after a period ends while the renewal invoice is not paid yet. |
+| `renewal_wait_hours` | int 0-168, `24` | Hours of access kept after a period ends while the renewal invoice has not arrived yet. If it arrived and was not accepted, access ends at the period end. |
 | `allowances_on_update` | bool, `false` | Also grant allowances on a paid price change, not only on a new or renewed period. See [Events](events.md). |
 
 ### Upgrade and checkout
@@ -113,7 +113,7 @@ Set per role in the manager. Administrator gets all three on install.
 | Permission | Meaning |
 | --- | --- |
 | `subscriptions_view` | See plans, subscribers, history, payments and mails. |
-| `subscriptions_manage` | Manage subscriptions. |
+| `subscriptions_manage` | Reserved for changes other than refunds. It enables nothing yet. |
 | `subscriptions_refund` | Refund a period. A refund also needs the aFina permission `afina_refund`. |
 
 The role Membership manager has `subscriptions_view` and the aFina view permission, and cannot refund.
