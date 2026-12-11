@@ -61,6 +61,25 @@ it('tells the buyer of a confirmed full refund: amount, bank delay, access ended
         ->toContain('Your access ended on 2026-12-10.')->toContain('4 downloads credits were taken back.');
 });
 
+it('applies the manager\'s credits and tells the buyer when the package refund got its kernel id only after the waiting window', function () {
+    $uuid = afsubActive('silver-yearly', 'price_silver_y', 6900);
+    afsubAdmin();
+    afsubAt('2026-12-10 12:00:00');
+    Container::getInstance()->make(Refunds::class)->endNow($uuid, 'Mistake', 'manager', ['downloads' => 4]);
+    $refundId = DB::table('afsub_refunds')->value('refund_id');
+    // As if the kernel's answer never came back: no id here yet, and the waiting window long gone.
+    DB::table('afsub_refunds')->update(['refund_id' => null, 'status' => 'unknown', 'updated_at' => '2026-12-10 11:00:00']);
+    afsubDeliver();
+    afsubDeliver();
+    afsubDeliver();
+    afsubSendMails();
+
+    expect(DB::table('afsub_refunds')->value('refund_id'))->toBe($refundId)
+        ->and(DB::table('afsub_revocations')->first())->toMatchObject(['source' => 'package', 'status' => 'decided', 'revoke' => 4])
+        ->and($this->mailer->sent)->toHaveCount(1)
+        ->and($this->mailer->sent[0]['body'])->toContain('4 downloads credits were taken back.');
+});
+
 it('tells the buyer of a partial refund without credits while they wait for the manager, and mails nothing for a dashboard refund', function () {
     $uuid = afsubActive('silver-yearly', 'price_silver_y', 6900);
     afsubAt('2027-01-06 10:00:00');

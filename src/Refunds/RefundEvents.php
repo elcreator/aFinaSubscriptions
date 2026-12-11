@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\DB;
  */
 final class RefundEvents
 {
-    /** How long an own refund still being asked may lack its kernel id before a refund of its period counts as outside. */
+    /** How long an own refund still being asked may lack its kernel id, when the kernel has no record of its key, before a refund of its period counts as outside. */
     public const LINK_WAIT_MINUTES = 15;
 
     /** The kernel's key of a refund it sends for an approved request. */
@@ -58,10 +58,21 @@ final class RefundEvents
         $refundId = (string) $p['refund_id'];
         $own = DB::table(Refunds::TABLE)->where('refund_id', $refundId)->first();
 
-        if ($own === null && DB::table(Refunds::TABLE)->where('period_id', $period->id)->whereNull('refund_id')
-            ->whereIn('status', [Refunds::INTENT, RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN])
-            ->where('updated_at', '>', Carbon::now()->subMinutes(self::LINK_WAIT_MINUTES))->exists()) {
-            throw new RefundNotLinkedYet("The package refund of period {$period->uuid} has no aFina refund id yet.");
+        if ($own === null) {
+            // The kernel's record names the key of an own refund whose answer is late, so it is never taken as outside.
+            try {
+                $linked = $this->refunds()->link($period, $refundId);
+            } catch (\Throwable) {
+                throw new RefundNotLinkedYet("The package refund of period {$period->uuid} could not be matched yet.");
+            }
+
+            $own = is_object($linked) ? $linked : null;
+
+            if ($linked === null && DB::table(Refunds::TABLE)->where('period_id', $period->id)->whereNull('refund_id')
+                ->whereIn('status', [Refunds::INTENT, RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN])
+                ->where('updated_at', '>', Carbon::now()->subMinutes(self::LINK_WAIT_MINUTES))->exists()) {
+                throw new RefundNotLinkedYet("The package refund of period {$period->uuid} has no aFina refund id yet.");
+            }
         }
 
         $decision = $own?->revoke === null ? null : (array) json_decode((string) $own->revoke, true);

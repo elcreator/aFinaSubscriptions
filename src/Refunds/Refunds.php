@@ -722,6 +722,39 @@ final class Refunds
         return $this->record($refund)?->status ?? (string) $refund->status;
     }
 
+    /**
+     * Links the period's own refund still lacking its kernel id to $refundId when the kernel's record of that refund
+     * carries the row's key, however long the answer took: the linked row; false when the record carries another key
+     * (not this refund); null without such a row or record.
+     */
+    public function link(object $period, string $refundId): object|false|null
+    {
+        $open = DB::table(self::TABLE)->where('period_id', $period->id)->whereNull('refund_id')
+            ->whereIn('status', [self::INTENT, RefundStatus::REQUESTED, RefundStatus::PENDING, RefundStatus::UNKNOWN])->first();
+
+        if ($open === null) {
+            return null;
+        }
+
+        foreach (($this->queries)()->forPayment((string) $open->payment_id) as $record) {
+            if ($record->uuid !== $refundId) {
+                continue;
+            }
+
+            if ($record->idempotencyKey !== $open->idempotency_key) {
+                return false;
+            }
+
+            // Only the attempt as read: ask() records the same id once its answer comes.
+            DB::table(self::TABLE)->where('id', $open->id)->whereNull('refund_id')->where('idempotency_key', $open->idempotency_key)
+                ->update(['refund_id' => $refundId, 'updated_at' => Carbon::now()]);
+
+            return DB::table(self::TABLE)->where('refund_id', $refundId)->first() ?? false;
+        }
+
+        return null;
+    }
+
     /** aFina's record of a package refund the kernel took, or null. */
     private function record(object $refund): ?object
     {
