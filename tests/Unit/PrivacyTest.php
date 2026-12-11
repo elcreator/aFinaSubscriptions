@@ -213,18 +213,22 @@ function afsubLateEvents(): array
 {
     $uuid = afsubEnded();
     afsubAt('2027-01-06 11:00:00');
-    afsubWebhook('evt_sub_3', 'subscription.updated', afsubState($uuid, ['status' => 'canceled', 'canceled_at' => AFSUB_PERIOD_END,
+    afsubWebhook('evt_sub_3', 'subscription.updated', afsubState($uuid, ['status' => 'canceled', 'canceled_at' => AFSUB_PERIOD_END, 'price' => 'price_gold_m',
         'occurred_at' => '2027-01-06T10:30:00.000Z']));
     afsubWebhook('evt_in_2', 'invoice.paid', afsubInvoice('in_2', $uuid, ['occurred_at' => '2027-01-06T10:31:00.000Z']));
+    afsubWebhook('evt_fail_3', 'invoice.payment_failed', ['payment_id' => 'pi_in_3', 'invoice_id' => 'in_3', 'subscription_id' => 'sub_1', 'attempt' => 1,
+        'billing_reason' => 'cycle', 'failure_code' => 'card_declined', 'occurred_at' => '2027-01-06T10:32:00.000Z']);
     $changed = afsubEvents(Elcreator\aFina\Events\Subscriptions\SubscriptionContract::CHANGED);
     $paid = afsubEvents(Elcreator\aFina\Events\Subscriptions\SubscriptionContract::INVOICE_PAID);
+    $failed = afsubEvents(Elcreator\aFina\Events\Subscriptions\SubscriptionContract::INVOICE_FAILED);
 
-    return [$uuid, end($changed), end($paid)];
+    return [$uuid, end($changed), end($paid), end($failed)];
 }
 
 it('skips a provider state for a subscription erased between its read and its lock', function () {
     [$uuid, $changed] = afsubLateEvents();
     $before = afsubRow($uuid);
+    expect($changed->payload['revision'])->toBeGreaterThan((int) $before->kernel_revision);
     afsubEraseAfterRead('subscription_ref');
 
     $receipt = $this->app->make(Elcreator\aFinaSubscriptions\Subscriptions\StateApplier::class)->changed($changed);
@@ -246,6 +250,20 @@ it('records a paid invoice unlinked when its subscription is erased between the 
         ->and(afsubRow($uuid))->toMatchObject(['local_user_id' => SubjectData::ERASED_USER, 'status' => 'ended'])
         ->and(DB::table('afsub_members')->count())->toBe(0);
 });
+
+it('leaves no member state behind for a subscription erased between its read and its lock', function (string $column, Closure $apply, mixed $skipped) {
+    [$uuid, , , $failed] = afsubLateEvents();
+    $applier = $this->app->make(Elcreator\aFinaSubscriptions\Subscriptions\StateApplier::class);
+    afsubEraseAfterRead($column);
+
+    expect($apply($applier, afsubRow($uuid), $failed))->toBe($skipped)
+        ->and(afsubRow($uuid)->local_user_id)->toBe(SubjectData::ERASED_USER)
+        ->and(DB::table('afsub_members')->count())->toBe(0);
+})->with([
+    'payment failure' => ['subscription_ref', fn ($applier, $row, $failed) => $applier->invoiceFailed($failed), ['skipped' => 'erased']],
+    'deadline' => ['id', fn ($applier, $row) => $applier->expire((int) $row->id), null],
+    'waiting periods' => ['subscription_ref', fn ($applier, $row) => $applier->settleWaiting((string) $row->connection_id, 'sub_1'), 0],
+]);
 
 it('refuses a refund whose subscription is erased after the check, before the refund is asked', function () {
     $uuid = afsubEnded();
