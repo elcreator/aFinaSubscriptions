@@ -10,6 +10,7 @@ use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\Settings;
 use Elcreator\aFinaSubscriptions\State\Status;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
+use Elcreator\aFinaSubscriptions\Support\Amount;
 use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Time;
 use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
@@ -382,7 +383,7 @@ final class Mails
 
     private static function money(int $minor, string $currency): string
     {
-        return number_format($minor / 100, 2, '.', '') . ' ' . $currency;
+        return Amount::format($minor, $currency);
     }
 
     /** The operator's address: the package setting, else the site's sender. */

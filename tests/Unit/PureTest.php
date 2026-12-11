@@ -5,6 +5,7 @@ use Elcreator\aFinaSubscriptions\Events\MembershipContract;
 use Elcreator\aFinaSubscriptions\Plans\InvalidPlanConfig;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Settings;
+use Elcreator\aFinaSubscriptions\Support\Amount;
 use Elcreator\aFinaSubscriptions\State\Facts;
 use Elcreator\aFinaSubscriptions\State\StateMachine;
 use Elcreator\aFinaSubscriptions\Tax\TaxSplit;
@@ -136,4 +137,9 @@ it('reads settings within safe bounds and fails closed on unknown values', funct
         ->and([$s->grantOn, $s->renewalWaitHours, $s->checkoutTtlMinutes])->toBe(['paid', 24, 1440])
         ->and(Settings::fromConfig(['upgrade' => ['grant_on' => 'Immediate']])->grantOn)->toBe('paid')
         ->and(Settings::fromConfig(['upgrade' => ['grant_on' => 'immediate'], 'renewal_wait_hours' => 0])->renewalWaitHours)->toBe(0);
+});
+
+it('formats minor units by the currency exponent', function () {
+    expect([Amount::format(690, 'EUR'), Amount::format(5, 'EUR'), Amount::format(100, 'JPY'), Amount::format(1500, 'KWD'), Amount::format(-690, 'EUR')])
+        ->toBe(['6.90 EUR', '0.05 EUR', '100 JPY', '1.500 KWD', '-6.90 EUR']);
 });
