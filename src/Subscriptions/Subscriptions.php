@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\SubscriptionResult;
@@ -100,7 +101,7 @@ final class Subscriptions
                         throw new SubscriptionRefused('intent_conflict');
                     }
 
-                    return $existing;
+                    return $this->checkouts->calling($existing, $now);
                 }
 
                 // Its checkout expired or the provider concluded it: the intent is spent, and a new attempt passes the
@@ -116,7 +117,7 @@ final class Subscriptions
                     throw new SubscriptionRefused('checkout_open');
                 }
 
-                return $pending;
+                return $this->checkouts->calling($pending, $now);
             }
 
             foreach ($this->store->forUser($environment, $user, true) as $other) {
@@ -139,6 +140,7 @@ final class Subscriptions
                 'plan_code' => $plan->code,
                 'status' => Status::INCOMPLETE,
                 'revision' => 1,
+                'checkout_call_at' => $now,
                 'created_at' => Carbon::now(),
                 'updated_at' => Carbon::now(),
             ]);
@@ -151,14 +153,21 @@ final class Subscriptions
 
         $answer = ($this->recurring)()->checkout($this->context($row, 'evo-web-user:' . $user), (string) $row->uuid, $priceRef, $successUrl, $cancelUrl,
             'afsub.checkout:' . $row->uuid, null, 1, ['plan' => $plan->code]);
-        $expires = $answer->evidence['expires_at'] ?? null;
+        $expires = $answer->expiresAt !== null ? Timestamp::format($answer->expiresAt) : ($answer->evidence['expires_at'] ?? null);
 
-        if (is_string($expires) && Time::valid($expires)) {
+        $known = is_string($expires) && Time::valid($expires);
+
+        if ($known) {
             $this->checkouts->extendTo((int) $row->id, Time::canonical($expires));
         }
 
         if ($answer->status === OutcomeStatus::REJECTED) {
             $this->checkouts->release((int) $row->id);
+        }
+
+        // Without a known expiry (or after a throw) the mark stays, so an erasure waits until no call can answer any more.
+        if ($known || $answer->status === OutcomeStatus::REJECTED) {
+            $this->checkouts->answered((int) $row->id, $now);
         }
 
         return match ($answer->status) {

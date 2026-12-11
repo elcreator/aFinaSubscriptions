@@ -3,6 +3,7 @@
 namespace Elcreator\aFinaSubscriptions\Subscriptions;
 
 use Carbon\Carbon;
+use Elcreator\aFinaSubscriptions\Support\Time;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -13,6 +14,9 @@ use Illuminate\Support\Facades\DB;
 final class Checkouts
 {
     public const TABLE = 'afsub_checkouts';
+
+    /** How long a provider checkout call may still answer: after that a call never answered is taken as dead. */
+    public const CALL_MINUTES = 60;
 
     /** Locks the member's checkout row, creating it first. */
     public function lock(string $environment, string $userId): object
@@ -47,6 +51,29 @@ final class Checkouts
     {
         DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->where('expires_at', '<', $expiresAt)
             ->update(['expires_at' => $expiresAt, 'updated_at' => Carbon::now()]);
+    }
+
+    /**
+     * Marks the provider checkout call of a subscription as in flight, in the transaction that opened the checkout: until
+     * it answers, the provider may still open a session that outlives the checkout's expiry.
+     */
+    public function calling(object $row, string $now): object
+    {
+        DB::table(SubscriptionStore::TABLE)->where('id', $row->id)->update(['checkout_call_at' => $now]);
+
+        return $row;
+    }
+
+    /** Clears the mark of the call that set it, once its answer settled what the session can still do. */
+    public function answered(int $subscriptionId, string $calledAt): void
+    {
+        DB::table(SubscriptionStore::TABLE)->where('id', $subscriptionId)->where('checkout_call_at', $calledAt)->update(['checkout_call_at' => null]);
+    }
+
+    /** Whether a checkout call of the subscription row may still answer at $now. */
+    public static function callInFlight(object $row, string $now): bool
+    {
+        return $row->checkout_call_at !== null && strcmp($now, Time::addMinutes((string) $row->checkout_call_at, self::CALL_MINUTES)) < 0;
     }
 
     /** Closes the checkout of a subscription the provider linked. */

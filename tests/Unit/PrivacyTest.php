@@ -395,3 +395,50 @@ it('ends no access for a refund whose subscription is erased once the refund is 
         ->and(DB::table('afsub_history')->where('kind', 'revoked')->count())->toBe(0)
         ->and(DB::table('afsub_members')->count())->toBe(0);
 });
+
+/** Runs $during once, while the provider checkout call is in flight: right after aFina records its operation. */
+function afsubDuringCheckoutCall(Closure $during): void
+{
+    $armed = true;
+    DB::connection()->listen(static function ($query) use (&$armed, $during) {
+        if ($armed && str_starts_with($query->sql, 'insert into "afina_operations"')) {
+            $armed = false;
+            $during();
+        }
+    });
+}
+
+it('reviews a checkout whose provider call is still in flight after the checkout expired, and keeps it open once the call answers', function () {
+    $this->app = afsubBoot(['checkout' => ['ttl_minutes' => 5]]);
+    $erasure = null;
+    afsubDuringCheckoutCall(static function () use (&$erasure) {
+        afsubAt(Carbon\Carbon::now()->addMinutes(10)->toDateTimeString());
+        $erasure = afsubListen('erase', false);
+    });
+
+    $uuid = afsubCheckout();
+    $row = afsubRow($uuid);
+
+    expect($erasure['needs_review'][0]['reason'] ?? null)->toBe(SubjectData::OPEN_CHECKOUT)
+        ->and($row)->toMatchObject(['local_user_id' => '42', 'checkout_call_at' => null])
+        ->and($row->erasure_requested_at)->not->toBeNull()
+        ->and(DB::table('afsub_checkouts')->where('subscription_id', $row->id)->value('expires_at'))
+            ->toBe(Carbon\Carbon::now()->addDay()->format('Y-m-d\TH:i:s.v\Z'));
+});
+
+it('reviews a checkout whose provider call never answered until no call can answer any more', function () {
+    $this->app = afsubBoot(['checkout' => ['ttl_minutes' => 5]]);
+    afsubDuringCheckoutCall(static fn () => throw new RuntimeException('Connection reset.'));
+    afsubCaught(fn () => afsubCheckout());
+    $row = DB::table('afsub_subscriptions')->first();
+
+    afsubAt(Carbon\Carbon::now()->addMinutes(30)->toDateTimeString());
+    $during = afsubListen('erase', false);
+    afsubAt(Carbon\Carbon::now()->addMinutes(31)->toDateTimeString());
+    $after = afsubListen('erase', false);
+
+    expect($row->checkout_call_at)->not->toBeNull()
+        ->and($during['needs_review'][0]['reason'] ?? null)->toBe(SubjectData::OPEN_CHECKOUT)
+        ->and($after)->not->toHaveKey('needs_review')
+        ->and(afsubRow((string) $row->uuid)->local_user_id)->toBe(SubjectData::ERASED_USER);
+});

@@ -162,8 +162,8 @@ final class SubjectData
         if ($row->status === Status::INCOMPLETE && $row->subscription_ref === null) {
             $checkout = DB::table(Checkouts::TABLE)->where('subscription_id', $row->id)->first();
 
-            // Never linked to the provider: only a checkout still open could be paid.
-            return $checkout !== null && Checkouts::open($checkout, $now) !== null ? self::OPEN_CHECKOUT : null;
+            // Never linked to the provider: only a checkout still open, or a call that may still open a session, could be paid.
+            return Checkouts::callInFlight($row, $now) || ($checkout !== null && Checkouts::open($checkout, $now) !== null) ? self::OPEN_CHECKOUT : null;
         }
 
         if ($row->status !== Status::ENDED) {

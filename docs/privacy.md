@@ -27,7 +27,9 @@ A subscription is erased only when nothing can bill or refund it any more:
 - its local status is `ended` and the provider reports it canceled (or never reported it);
 - no refund of it is open (`intent`, `requested`, `pending`, `unknown`) and no provider cancel is open or failed;
 - no credit decision after a refund is awaiting;
-- or it is a checkout that never reached the provider and can no longer be paid.
+- or it is a checkout that never reached the provider and can no longer be paid: its checkout expired and no provider
+  checkout call of it may still answer. A call is in flight from the checkout's start until its answer gives the
+  session's expiry (or a refusal); a call without such an answer counts as in flight for 60 minutes after it started.
 
 Any other subscription is left unchanged and listed for review (see below).
 
