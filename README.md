@@ -49,7 +49,7 @@ Use `Elcreator\aFinaSubscriptions\Subscriptions\Subscriptions` from the containe
 | Method | Does |
 |---|---|
 | `checkout($userId, $plan, $environment, WithdrawalConsent $consent, $successUrl, $cancelUrl, $intentKey)` | Opens the provider's checkout and returns `subscriptionId` and `redirectUrl`. The same intent key returns the same checkout while it is open. Once that checkout expired or the provider concluded it, the intent is spent: the same key passes the checks below again and, if allowed, opens a new checkout with a new provider key. A member has at most one open checkout per environment: another form for the same plan gets the same provider session, and one for another plan is refused with `checkout_open`. A checkout stays open until the provider links its subscription or it expires: at the later of `checkout.ttl_minutes` and the provider session's own expiry, when the provider reports one, because the kernel cannot expire a session early. A member whose earlier subscription ended here but can still be billed by the provider (provider status active, past_due or incomplete, and no cancel at a period end that has passed) is refused with `billing_active`, so the page can offer to pay the open invoice or update the payment method instead. `$userId` must be a valid `local_user_id` of the event contracts (`Events\UserId`: at most 10 digits), else `invalid_user`. |
-| `changePlan($subscriptionId, $plan, $actorId)` | **Upgrade** (a higher level, a longer interval, or a dearer plan): applied now, with the provider's proration. With `upgrade.grant_on = paid` (the default) the higher level is given only once the prorated invoice is settled; `immediate` gives it as soon as the provider reports the new price. **Downgrade**: scheduled at the provider for the period end; the lower level applies as soon as the provider reports it. Choosing the current plan drops a scheduled change. |
+| `changePlan($subscriptionId, $plan, $actorId)` | **Upgrade** (a higher level, a longer interval, or a dearer plan): applied now, with the provider's proration. With `upgrade.grant_on = paid` (the default) the higher level is given only once the prorated invoice is settled. A provider that can (aFina `ChangesPriceWhenPaid`, e.g. Stripe `pending_if_incomplete`) is asked to move the price only once that invoice is paid: until then the old plan bills, the member's `pending_upgrade` shows the plan waiting, another upgrade is refused (`upgrade_pending`), and a failed top-up keeps the old plan without a grace window or dunning. `immediate` gives the level as soon as the provider reports the new price. **Downgrade**: scheduled at the provider for the period end; the lower level applies as soon as the provider reports it. Choosing the current plan drops a scheduled change. |
 | `cancel($subscriptionId, $atPeriodEnd, $actorId)`, `resume($subscriptionId, $actorId)` | Cancels, or takes back a cancellation at the period end. A subscription that ended here but can still be billed by the provider (the `billing_active` rule above) can be canceled now, or at its period end while the provider reports it active, so the member can stop that billing and start a new subscription. |
 | `forUser($environment, $userId)` | Lists the user's subscriptions, without any provider references. |
 
@@ -81,7 +81,7 @@ The package stores the mode, the consent time, the text version, the withdrawal 
 - `state($subscriptionId)`: whether the window is open. It runs from the conclusion of the contract, that is the first paid period. Renewals and plan changes open no new window (LB-CJEU-C-565-22). In `content` mode it is never open. A time before the conclusion is not in the window (`before_conclusion`).
 - `proRata($subscriptionId, $withdrawnAt)`: what the consumer owes for the first period, pro rata temporis (LB-CJEU-C-641-19), and what to refund. It returns null whenever the window is not open at `$withdrawnAt`, including before the conclusion.
 
-A manager carries out a declared withdrawal with its pro-rata refund (see [Refunds](#refunds)). The consumer's withdrawal function of the online interface (LB-SK-CONSUMER-20A) is the site's.
+A manager carries out a declared withdrawal with its pro-rata refund (see [Refunds](#refunds)). The consumer's withdrawal function of the online interface (LB-SK-CONSUMER-20A) is the site's: it calls `Refunds::requestWithdrawal($subscriptionId, $userId)` for the signed-in member. That files an aFina refund request (`withdrawal`, requested by the `customer`, source `afinasubscriptions`) for the pro-rata rest of the first period, with evidence `withdrawn_at`, the subscription and period ids, the consent mode, text version and time, `waiver_acknowledged` and the pro-rata charge; no personal data. A repeat returns the same request. Nothing is refunded and access stays until a manager decides in aFina's Payments tab. An approval whose refund aFina holds ends access (`withdrawn`), records the refund as the period's withdrawal and asks the provider to cancel; the buyer is mailed the decision either way.
 
 **Confirmation.** The consumer must get a confirmation on a durable medium no later than the start of access (LB-SK-CONSUMER-17-12-B).
 
@@ -148,7 +148,7 @@ The module **Subscriptions** (under Modules) has three views:
 
 - **Plans:** each plan's level, interval, price, SKU, provider price id per environment (the aFina mapping `plan_price`, else `price_refs`), allowances and how many subscriptions give access through it.
 - **Subscribers:** linked subscriptions, newest first, filtered by status or user id: plan, status, period end, grace end and access end. A member appears by user id and a masked e-mail.
-- **Member:** one subscription: its state, the withdrawal window, its paid periods with their orders and refunds (aFina's and the provider's own), the mails sent, and the history: checkout, paid periods, status and plan changes, failed attempts, refunds and the end of access.
+- **Member:** one subscription: its state, the withdrawal window, its paid periods with their orders and refunds (aFina's and the provider's own), the credits decisions after refunds, the mails sent, and the history: checkout, paid periods, status and plan changes, failed attempts, refunds and the end of access.
 
 ### Permissions
 
@@ -187,6 +187,12 @@ Outcomes that come later are followed up:
 - A refund whose kernel record cannot be read is skipped by the tick's scan and counted (`refund_lookups_failed`, with a log warning on every tick); the other refunds are still recorded.
 - A provider cancel the tick cannot resume because its row throws is skipped and counted (`cancel_resumes_failed`, with a log warning); the other cancels are still resumed, and the next tick asks it again.
 
+**Credits after a refund.** A refund of a period that granted an allowance may take some of it back (`AllowanceRevoked`). The package proposes floor(quantity × the share of the period's price refunded so far), less what earlier refunds of it took or propose, so rounding favours the customer; a manager decides the number.
+
+- The refund forms (and `subscriptions.refund`'s `revoke`) take credits per allowance kind, applied once aFina confirms the refund (`PaymentRefunded`). End-now is prefilled with the proposal; a kind left empty takes the proposal; all empty means decide later.
+- A refund made anywhere else (the provider's dashboard, matched by its `invoice_ref`, or an approved refund request) takes nothing back on its own: the member page shows it as waiting for a credits decision with the proposal, to confirm or change (`subscriptions.revoke`). Health counts them (`awaiting_credit_decisions`).
+- A decision of 0 is recorded and publishes nothing. A decision is at most what is left of the allowance after earlier decisions; the consumer takes back at most what is still unused.
+
 Known limits (fail-closed on purpose):
 - A refund row whose cancel was left to a sibling row (`not_needed`) is asked again only by its Retry once that sibling's cancel failed (the member page offers it). The tick does not ask it on its own: its key carries this row's uuid and attempt, never the sibling's, so the tick would send a second, separate cancel without a manager, as it does not ask the failed sibling either. The failed sibling is what health and the operator mail report.
 
@@ -199,6 +205,8 @@ The package mails members through the site's mail settings (`evo()->sendmail()`)
 | dunning | a renewal failed: on each day of `mails.dunning_days` (0 and 3) from the first failed attempt, while the subscription is past due or in grace; after missed ticks or a mailer outage only the latest due day | failure series and day |
 | cancel | the provider confirmed a cancel at the period end | cancellation (a cancel after a resume is confirmed again) |
 | consent | the confirmation of the withdrawal consent on a durable medium (LB-SK-CONSUMER-17-12-B) | subscription |
+| refunded | a refund this package sent was confirmed: the amount, full or partial, when the bank usually credits it (aFina `finance.refund_bank_days`, worded by aFina's `refund_bank_delay`), that access ended and the credits taken back. Not for a refund made in the provider's dashboard or of a request | aFina refund |
+| refund_decided | a refund request of this package was decided: approved with the amount and the bank delay (none when the provider refused the refund), or rejected with the manager's reason | request |
 | refund_failed (operator) | a refund failed after it ended access: the member has neither access nor money | refund attempt |
 | cancel_failed (operator) | the provider did not take a cancel after a refund (rejected, error, unknown, or still billing) | cancel attempt |
 
@@ -207,18 +215,19 @@ The two operator mails go to `mails.operator_email`, else the site's sender addr
 - A mail counts as sent only after the mailer returned. A failure keeps it pending, with the error code and a back-off.
 - A mail whose occasion passed before it went out (the member paid, the cancel was taken back) is skipped.
 - The consent confirmation is the package's own listener of `aFinaSubscriptions.ConsentRecorded`. It waits until the consent is linked to the order of the initial period, so it never goes out without that order. When the mail fails, the listener throws, so the outbox keeps the confirmation pending and retries it.
-- `mails.enabled = false` turns all of them off, the operator mails included; a site that sends the confirmation itself then listens to the event.
+- `mails.enabled = false` turns all of them off, the operator mails included; a site that sends the confirmation itself then listens to the event. `mails.member = false` turns off only the mails to members, `mails.operator = false` only the operator alerts.
 
 ## MCP tools
 
-With eMCP installed (and its permission and destructive markers), the package registers four tools on the server `mcp.server` (`content`):
+With eMCP installed (and its permission and destructive markers), the package registers five tools on the server `mcp.server` (`content`):
 
 | tool | permission | does |
 |---|---|---|
-| `subscriptions.health` | `subscriptions_view` | read only: counts per status, past-due and grace subscriptions, those whose access ends within `days` (7), undelivered consent confirmations, failing mails, open refunds |
-| `subscriptions.member` | `subscriptions_view` | read only: one subscription by id or user id, as on the member page; the e-mail is masked |
-| `subscriptions.refund` | `subscriptions_refund` (and `afina_refund`) | destructive: refund last invoice and end now, with a reason. Refused without eMCP's destructive tools and the `mcp:destructive` scope, also on an eMCP that does not gate it |
+| `subscriptions.health` | `subscriptions_view` | read only: counts per status, past-due and grace subscriptions, those whose access ends within `days` (7), undelivered consent confirmations, failing mails, open refunds, credits decisions waiting |
+| `subscriptions.member` | `subscriptions_view` | read only: one subscription by id or user id, as on the member page (with `revocations` and the end-now proposal `revoke_preview`); the e-mail is masked |
+| `subscriptions.refund` | `subscriptions_refund` (and `afina_refund`) | destructive: refund last invoice and end now, with a reason and optionally `revoke` (credits per kind). Refused without eMCP's destructive tools and the `mcp:destructive` scope, also on an eMCP that does not gate it |
 | `subscriptions.retry` | `subscriptions_refund` (and `afina_refund`) | destructive: Retry for one paid period (`period`, from `subscriptions.member`), as on the member page: a failed refund once more for what is due less what was refunded since, a failed or unasked provider cancel. Never a second refund. The same `mcp:destructive` gate |
+| `subscriptions.revoke` | `subscriptions_refund` (and `afina_refund`) | destructive: decides a waiting credits decision (`revocation`, `revoke`, optional `reason`). The same `mcp:destructive` gate |
 
 ## Events
 
@@ -226,7 +235,7 @@ All events are published through the aFina outbox. Their source is `afinasubscri
 
 ### MembershipLevelChanged v1
 
-Published when a member's level or payment flag changes. The entity type is `member` and the id is `<environment>:<user id>`.
+Published when a member's level or payment flag changes, or the plan or subscription that gives the level does (e.g. monthly to yearly of the same level: a new revision with the same `level` and reason `plan_changed`); a repeat publishes nothing. The entity type is `member` and the id is `<environment>:<user id>`.
 
 | member | |
 |---|---|
@@ -235,7 +244,7 @@ Published when a member's level or payment flag changes. The entity type is `mem
 | `level` | the highest level paid for by the member's subscriptions; absent when none gives one |
 | `previous_level` | the level before; absent when there was none |
 | `past_due` | `true` when the access is kept only by the grace window |
-| `reason` | `subscribed`, `upgraded`, `downgraded`, `past_due`, `recovered`, `ended`, `grace_expired` |
+| `reason` | `subscribed`, `upgraded`, `downgraded`, `past_due`, `recovered`, `ended`, `grace_expired`, `plan_changed` |
 | `revision` | counts from 1, per member |
 | `changed_at` | the provider time of the fact, or the deadline that passed; never the time it was processed |
 | `subscription_id`, `plan_code`, `access_until` | optional |
@@ -255,13 +264,28 @@ The shape is exactly the one aPaywall consumes:
 | `period_start`, `period_end` | RFC 3339 times with an offset; unused units lapse at the end |
 | `subscription_id`, `plan_ref` | optional: the subscription uuid and the plan code |
 
-### AllowanceRevoked (proposed, not published)
+### AllowanceRevoked v1
 
-A refund of a subscription period could withdraw that period's allowance. The proposed payload is `allowance_id`, `environment`, `local_user_id`, `quantity` and `revoked_at`. It would be published when aFina reports a refund of the period's payment. It is not part of v1.
+Published when a manager decides to take back part of a period's allowance after aFina confirmed a refund of it (see [Refunds](#refunds)), once per decision above 0. The entity type is `subscription` and the id is the subscription uuid, like the `AllowanceGranted` it reduces.
+
+| member | |
+|---|---|
+| `allowance_id` | the granted allowance, `afsub:<period uuid>:<kind>` |
+| `environment`, `local_user_id` | as above |
+| `allowance` | the kind, e.g. `downloads` |
+| `period_start`, `period_end` | the period, as in AllowanceGranted |
+| `revoke` | units to take back, from 1 to 1000: the manager's decision |
+| `proposed` | what the package proposed, from 0 to 1000 |
+| `actor` | who decided, e.g. `manager:7` or `mcp:7` |
+| `reason` | optional, at most 255 characters |
+| `revision` | from 1 per `allowance_id`: each revision takes back `revoke` more; a repeat of a revision takes nothing |
+| `subscription_id`, `refund_id` | optional: the subscription uuid and the aFina refund |
+
+The package does not know what was used: the consumer takes back at most what is still unused.
 
 ### Consumed
 
-The package consumes the kernel's `SubscriptionChanged`, `SubscriptionInvoicePaid` and `SubscriptionInvoiceFailed`. There is one consumer per environment: `afinasubscriptions/<env>/subscriptions.v1`. Its minimisation policy is installed unless the operator has configured one.
+The package consumes the kernel's `SubscriptionChanged`, `SubscriptionInvoicePaid` and `SubscriptionInvoiceFailed` with one consumer per environment, `afinasubscriptions/<env>/subscriptions.v1`, and `PaymentRefunded` and `RefundRequestDecided` with a second one, `afinasubscriptions/<env>/refunds.v1` (ids, amounts, codes and the manager's reason only). Their minimisation policies are installed unless the operator has configured one.
 
 If the policy hides members the consumer needs, it fails permanently with `MINIMISATION_POLICY_MISSING`.
 
