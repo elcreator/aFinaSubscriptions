@@ -108,6 +108,28 @@ it('erases an ended subscription: the user is unlinked, the payment records stay
         ->and(afsubAsk('find'))->toBe([]);
 });
 
+it('lists a refund and a credit decision reason for review and leaves their text unchanged when erasing', function () {
+    $uuid = afsubEnded();
+    $id = (int) afsubRow($uuid)->id;
+    DB::table('afsub_refunds')->insert(['uuid' => 'r-1', 'subscription_id' => $id, 'period_id' => 9001, 'kind' => 'end_now', 'payment_id' => 'p', 'amount_minor' => 1,
+        'currency' => 'EUR', 'idempotency_key' => 'k', 'reason' => 'Ask Jane Doe', 'actor_id' => 'manager:7', 'status' => 'confirmed']);
+    $refund = (int) DB::table('afsub_refunds')->where('uuid', 'r-1')->value('id');
+    DB::table('afsub_revocations')->insert(['uuid' => 'v-1', 'subscription_id' => $id, 'period_id' => 9001, 'allowance_id' => 'a', 'kind' => 'k', 'refund_id' => 'r',
+        'source' => 'manager', 'refunded_minor' => 1, 'proposed' => 1, 'status' => 'decided', 'reason' => 'Jane agreed', 'observed_at' => '2026-12-07T10:00:00.000Z']);
+    $revocation = (int) DB::table('afsub_revocations')->where('subscription_id', $id)->value('id');
+    $expected = [['location' => 'afsub_refunds', 'id' => $refund, 'reason' => SubjectData::STAFF_TEXT],
+        ['location' => 'afsub_revocations', 'id' => $revocation, 'reason' => SubjectData::STAFF_TEXT]];
+
+    $dry = afsubListen('erase');
+    $answer = afsubListen('erase', false);
+
+    expect($dry['needs_review'])->toBe($expected)
+        ->and($answer['needs_review'])->toBe($expected)
+        ->and(afsubRow($uuid)->erased_at)->not->toBeNull()
+        ->and(DB::table('afsub_refunds')->where('id', $refund)->value('reason'))->toBe('Ask Jane Doe')
+        ->and(DB::table('afsub_revocations')->where('id', $revocation)->value('reason'))->toBe('Jane agreed');
+});
+
 it('leaves a subscription that still bills for review and marks it, keeping the member level', function () {
     $uuid = afsubActive();
 

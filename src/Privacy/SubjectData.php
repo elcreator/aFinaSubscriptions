@@ -33,6 +33,11 @@ final class SubjectData
     public const OPEN_CHECKOUT = 'checkout_open';
     public const REFUND_OPEN = 'refund_open';
     public const CREDIT_DECISION = 'credit_decision_awaiting';
+    /** A free-text reason written by staff on a record that stays; it may name the member. */
+    public const STAFF_TEXT = 'free_text_reason';
+
+    /** Tables with a staff-written free-text `reason`, left unchanged by an erasure. */
+    private const REASON_TABLES = [Refunds::TABLE, Revocations::TABLE];
 
     /** Tables linked to a subscription by `subscription_id`. */
     private const LINKED = [PeriodSettler::TABLE, PeriodSettler::GRANTS, Refunds::TABLE, Revocations::TABLE, Mails::TABLE, History::TABLE, Checkouts::CALLS];
@@ -70,14 +75,17 @@ final class SubjectData
     {
         $now = $this->clock->now();
         $review = [];
+        $erasable = [];
 
         foreach (DB::table(SubscriptionStore::TABLE)->where('local_user_id', $userId)->whereNull('erased_at')->orderBy('id')->get() as $row) {
             if (($blocker = $this->blocker($row, $now)) !== null) {
                 $review[] = ['location' => SubscriptionStore::TABLE, 'id' => (int) $row->id, 'reason' => $blocker];
+            } else {
+                $erasable[] = (int) $row->id;
             }
         }
 
-        return $review;
+        return [...$review, ...$this->staffText($erasable)];
     }
 
     /** @return array<string, list<array<string, mixed>>> the rows per table; actor ids of other people are left out */
@@ -163,8 +171,27 @@ final class SubjectData
                 $count += DB::table($table)->where('local_user_id', $userId)->whereNotIn('environment', array_keys($keep))->delete();
             }
 
-            return ['erased' => $count, 'needs_review' => $review];
+            return ['erased' => $count, 'needs_review' => [...$review, ...$this->staffText($erasable)]];
         }, 3);
+    }
+
+    /**
+     * Rows of the given subscriptions with a free-text reason; the text stays and the operator checks it for a name.
+     *
+     * @param list<int> $subscriptionIds
+     * @return list<array{location: string, id: int, reason: string}>
+     */
+    private function staffText(array $subscriptionIds): array
+    {
+        $review = [];
+
+        foreach (self::REASON_TABLES as $table) {
+            foreach (DB::table($table)->whereIn('subscription_id', $subscriptionIds)->whereNotNull('reason')->where('reason', '!=', '')->orderBy('id')->pluck('id') as $id) {
+                $review[] = ['location' => $table, 'id' => (int) $id, 'reason' => self::STAFF_TEXT];
+            }
+        }
+
+        return $review;
     }
 
     /** Why a subscription cannot be erased now, or null when it can. */

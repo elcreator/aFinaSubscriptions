@@ -48,6 +48,7 @@ Any other subscription is left unchanged and listed for review (see below).
 | `afsub_consents` | `local_user_id` becomes `erased`; a confirmation not sent yet is not sent | The withdrawal consent is evidence for the contract; without the user it names no one |
 | `afsub_mails` | Mails not sent yet are deleted; `data` and `error` of the others are cleared | Nothing is mailed after the erasure; an error text may hold a recipient |
 | `afsub_history`, `afsub_refunds`, `afsub_revocations` | An `actor_id` of `member:<id>` becomes `member:erased`; managers' actor ids and their reasons stay | Records of what the shop did; a manager's reason is written by staff and should not name the member |
+| `afsub_refunds.reason`, `afsub_revocations.reason` | Unchanged; each non-empty one is listed for review as `free_text_reason` | Free text written by staff: it may name the member, so the operator reads it and edits it by hand |
 | `afsub_periods`, `afsub_grants`, `afsub_failures` | Kept as they are | Payment and accounting records with no user column; unlinked through the subscription |
 
 Not covered by this package:
@@ -82,6 +83,9 @@ The erasure:
 - returns it in the package's answer as `needs_review`, one entry per subscription with the location, the row id
   and a reason: `subscription_not_ended`, `provider_not_canceled`, `checkout_open`, `refund_open` or
   `credit_decision_awaiting`. The row content is never included.
+  An erased subscription's free-text staff reasons are listed the same way, by their own table and row id, with the
+  reason `free_text_reason`; they do not hold the subscription back. Only the answer of the erasing run lists them (and
+  the dry run before it): once the subscription is erased it is no longer found.
 
 The operator decides: cancel the subscription at the provider (or refund and end it now) and erase again once it has
 ended, or keep it until its paid period ends and erase then. The next erasure of the same subject erases it and
@@ -90,3 +94,17 @@ clears the mark.
 aFina currently keeps only `package`, `locations`, `found`, `exported` and `erased` of a package's answer, so the
 command output does not show `needs_review`. After an erasure, `afina:subject:find` still finds the subject in this
 package while a subscription waits; the mark on the member page and in `subscriptions.health` names it.
+
+## Timing
+
+Erase after the subscription is closed: the operator ends it first, and the erasure then runs within the GDPR
+deadline to answer (up to one month, Art. 12(3)). An erasure of a user whose subscription still runs only marks it
+for review.
+
+### The `ConsentRecorded` window
+
+`aFinaSubscriptions.ConsentRecorded` carries `local_user_id`. If an erasure runs between the moment the event is
+selected for delivery and the moment it is sent, a third-party listener may still receive the user id: the erasure
+cannot recall an event already on its way, and aFina's erasure handles its own event tables. The package's own
+confirmation mail is not affected: it is sent under the subscription lock and is never sent for an erased
+subscription.
