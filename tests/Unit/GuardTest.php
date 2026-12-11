@@ -107,7 +107,8 @@ it('documents every legal basis it references, and references every entry it doc
     $doc = file_get_contents(afsubPath('docs/legal-basis.md'));
     preg_match_all('/^### (LB-[A-Z0-9-]+):/m', $doc, $entries);
     $code = implode(PHP_EOL, [...array_values(afsubSources()), file_get_contents(afsubPath('config/aFinaSubscriptions.php')),
-        file_get_contents(afsubPath('lang/en/global.php')), file_get_contents(afsubPath('README.md'))]);
+        file_get_contents(afsubPath('lang/en/global.php')), file_get_contents(afsubPath('README.md')),
+        ...array_map('file_get_contents', array_filter(glob(afsubPath('docs') . '/*.md') ?: [], fn ($f) => basename($f) !== 'legal-basis.md'))]);
     preg_match_all('/LB-[A-Z0-9]+(?:-[A-Z0-9]+)*/', $code, $used);
     $used = array_values(array_unique($used[0]));
 

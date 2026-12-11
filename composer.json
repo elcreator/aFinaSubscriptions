@@ -1,6 +1,6 @@
 {
   "name": "elcreator/afinasubscriptions",
-  "description": "aFinaSubscriptions: plans, subscription states, one order per paid period and membership levels for Evolution CMS, built on the aFina integration kernel.",
+  "description": "aFinaSubscriptions helps Evolution CMS shop owners sell memberships and recurring plans without writing billing code, by keeping each subscription's state, turning every paid period into an order and publishing the member's level and allowances through aFina's recurring payments API.",
   "type": "evolutioncms-plugin",
   "keywords": ["evo", "evocms", "evolution-cms", "subscriptions", "recurring", "membership", "scommerce"],
   "license": "GPL-3.0-or-later",
