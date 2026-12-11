@@ -146,6 +146,34 @@ it('turns the member\'s withdrawal into a refund request with the consent and wa
     expect(afsubRefusal(fn () => Container::getInstance()->make(Refunds::class)->requestWithdrawal($other, 42)))->toBe('withdrawal_closed');
 });
 
+it('records a withdrawal with nothing left to refund, once, for a manager to carry out without any refund', function () {
+    $uuid = afsubActive();
+    afsubAt('2026-12-08 10:00:00');
+    // The whole payment was refunded in the provider's dashboard already.
+    $period = afsubPeriod('in_1');
+    afsubWebhook('evt_dash', 'refund.succeeded', ['payment_id' => 'pi_in_1', 'payment_ref' => $period->payment_id, 'capture_id' => 'ch_in_1',
+        'amount_minor' => 690, 'currency' => 'EUR', 'method' => 'card', 'occurred_at' => '2026-12-08T09:00:00.000Z', 'refund_id' => 're_dash_1']);
+    afsubDeliver();
+    $refunds = Container::getInstance()->make(Refunds::class);
+
+    $first = $refunds->requestWithdrawal($uuid, 42);
+    afsubAt('2026-12-09 10:00:00');
+    $again = $refunds->requestWithdrawal($uuid, 42);
+
+    expect($first)->toBe(['request_id' => null, 'status' => 'recorded', 'amount_minor' => 0, 'currency' => 'EUR', 'withdrawn_at' => '2026-12-08T10:00:00.000Z'])
+        ->and($again)->toBe($first)
+        ->and(DB::table('afina_refund_requests')->count())->toBe(0)
+        ->and(DB::table('afsub_history')->where('kind', 'withdrawal')->count())->toBe(1)
+        ->and(afsubRow($uuid)->status)->toBe('active');
+
+    afsubAdmin();
+    $refunds->withdraw($uuid, $first['withdrawn_at'], 'Withdrawal filed by the member');
+
+    expect(afsubMock()->refunds)->toBe([])
+        ->and(DB::table('afsub_refunds')->first())->toMatchObject(['status' => 'covered', 'amount_minor' => 0])
+        ->and(afsubRow($uuid)->revoke_reason)->toBe('withdrawn');
+});
+
 it('mails nothing and keeps access when the provider refuses the refund of an approved withdrawal', function () {
     $uuid = afsubActive();
     afsubAt('2026-12-08 10:00:00');

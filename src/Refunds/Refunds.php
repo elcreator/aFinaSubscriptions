@@ -17,6 +17,7 @@ use Elcreator\aFina\Finance\Refunds\RefundQueries;
 use Elcreator\aFina\Finance\Refunds\RefundRefusedException;
 use Elcreator\aFina\Finance\Refunds\RefundStatus;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
+use Elcreator\aFinaSubscriptions\History\History;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Security\Gate;
 use Elcreator\aFinaSubscriptions\Subscriptions\StateApplier;
@@ -109,6 +110,7 @@ final class Refunds
         private \Closure $connections,
         private ?\Closure $requests = null,
         private ?Consents $consents = null,
+        private ?History $history = null,
     ) {
     }
 
@@ -116,9 +118,11 @@ final class Refunds
      * The member's own withdrawal in the service-mode window (LB-SK-CONSUMER-20A), declared now on the site: becomes an
      * aFina refund request (K51d, `withdrawal`) of the pro-rata rest of the first period, which a manager decides. Nothing
      * is refunded and access stays until then; an approval ends access (approvedWithdrawal()). A repeat returns the same
-     * request.
+     * request. When nothing is left to refund (earlier refunds cover the pro-rata rest) the kernel takes no request:
+     * the withdrawal is recorded in the member's history (`recorded`, no request id) and a manager carries it out with
+     * withdraw() at its time, which ends access and cancels billing without any refund.
      *
-     * @return array{request_id: string, status: string, amount_minor: int, currency: string}
+     * @return array{request_id: ?string, status: string, amount_minor: int, currency: string, withdrawn_at?: string}
      * @throws SubscriptionRefused
      */
     public function requestWithdrawal(string $subscriptionId, int $userId): array
@@ -137,6 +141,12 @@ final class Refunds
             return ['request_id' => $filed->id, 'status' => $filed->status, 'amount_minor' => $filed->amountMinor, 'currency' => $filed->currency];
         }
 
+        $notice = DB::table(History::TABLE)->where('subscription_id', $row->id)->where('kind', History::WITHDRAWAL)->orderBy('id')->first();
+
+        if ($notice !== null) {
+            return $this->recordedWithdrawal($notice);
+        }
+
         $withdrawnAt = $this->clock->now();
         $state = $this->window->state($subscriptionId, $withdrawnAt);
 
@@ -147,6 +157,12 @@ final class Refunds
         $due = $this->window->proRata($subscriptionId, $withdrawnAt) ?? throw new SubscriptionRefused('withdrawal_closed');
         $period = DB::table(PeriodSettler::TABLE)->where('uuid', $due['period_id'])->first() ?? throw new SubscriptionRefused('nothing_to_refund');
         $amount = max(0, min((int) $due['refund_minor'], (int) $period->amount_minor) - $this->held($period));
+
+        if ($amount === 0 && $this->history !== null && in_array($period->status, PeriodSettler::ACCEPTED, true)) {
+            $id = $this->history->record((int) $row->id, $withdrawnAt, History::WITHDRAWAL, null, (string) $period->uuid, 'member:' . $userId);
+
+            return $this->recordedWithdrawal(DB::table(History::TABLE)->where('id', $id)->first());
+        }
 
         if ($amount === 0 || $period->status !== PeriodSettler::ALLOCATED) {
             throw new SubscriptionRefused('nothing_to_refund');
@@ -175,6 +191,14 @@ final class Refunds
         }
 
         return ['request_id' => $request->id, 'status' => $request->status, 'amount_minor' => $request->amountMinor, 'currency' => $request->currency];
+    }
+
+    /** @return array{request_id: null, status: string, amount_minor: int, currency: string, withdrawn_at: string} */
+    private function recordedWithdrawal(object $notice): array
+    {
+        $currency = DB::table(PeriodSettler::TABLE)->where('uuid', (string) $notice->to)->value('currency');
+
+        return ['request_id' => null, 'status' => 'recorded', 'amount_minor' => 0, 'currency' => (string) $currency, 'withdrawn_at' => (string) $notice->at];
     }
 
     /**

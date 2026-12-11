@@ -123,6 +123,7 @@ return [
     'ui_event_plan' => 'Plan changed',
     'ui_event_failed' => 'Payment failed',
     'ui_event_revoked' => 'Access ended',
+    'ui_event_withdrawal' => 'Withdrawal filed',
     'ui_event_refund' => 'Refund',
     'ui_event_mail' => 'Mail sent',
     'ui_mails' => 'Mails',

@@ -17,6 +17,8 @@ final class History
     public const PLAN = 'plan';
     public const FAILED = 'failed';
     public const REVOKED = 'revoked';
+    /** The member withdrew with nothing left to refund; `to` holds the period. */
+    public const WITHDRAWAL = 'withdrawal';
 
     /** @return int the id of the entry */
     public function record(int $subscriptionId, string $at, string $kind, ?string $from = null, ?string $to = null, ?string $actorId = null): int

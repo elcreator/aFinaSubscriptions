@@ -133,6 +133,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             static fn () => $app->make(ConnectionRepository::class),
             static fn () => $app->make(RefundRequests::class),
             $app->make(Consents::class),
+            $app->make(History::class),
         ));
         $this->app->singleton(Revocations::class, static function ($app) {
             Outbox::assertJoins($app->make(EventPublisher::class));
