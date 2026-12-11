@@ -46,7 +46,7 @@ A number outside its stated range is moved to the nearest limit: `withdrawal.ret
 
 | Key | Type, default | Meaning |
 | --- | --- | --- |
-| `enable` | bool, `true` | Off: no consumer, no schedule, no checkout. |
+| `enabled` | bool, `true`; env `AFINASUBSCRIPTIONS_ENABLED` | Off: no consumer, no schedule, no manager module, no MCP tools, no consent mail, no command; checkout is refused. Migrations, config and language files stay. |
 | `levels` | list, `[]` | Membership levels, lowest first. The order decides upgrade (now) against downgrade (period end). |
 | `plans` | map, `[]` | Plans by code. See the example above and [States](states.md). |
 | `connections.live` | string or null, `null` | aFina connection id for live subscriptions. |

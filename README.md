@@ -41,6 +41,12 @@ Put the settings under `cms.settings.aFinaSubscriptions`; the package has no bui
 
 Every key is documented in [docs/configuration.md](docs/configuration.md) and `config/aFinaSubscriptions.php`.
 
+## Turning the package off
+
+Set `AFINASUBSCRIPTIONS_ENABLED=false` (config key `enabled`), for example on a staging copy of the site. The package then registers nothing in the core: no event consumers, no tick schedule or command, no Manager module, no MCP tools, no consent mail listener; checkout is refused. Migrations, the published config and language files stay. The package keeps no data-subject (erasure or export) listener of its own, so nothing of that kind is affected.
+
+Events published while the package is off are not queued for it and do not arrive after it is switched on again. To stop only for a while, pause the package consumer in the Manager (Deliveries): the queue then keeps growing and is delivered after the resume.
+
 ## Documentation
 
 - [Configuration](docs/configuration.md)

@@ -149,6 +149,14 @@ function afsubBoot(array $config = []): Container
 /** The container plus what console commands ask of the application. */
 final class AfsubTestContainer extends Container
 {
+    /** @var list<string> */
+    public array $modules = [];
+
+    public function registerRoutingModule(string $name, string $routes, string $icon): void
+    {
+        $this->modules[] = $name;
+    }
+
     public function runningUnitTests(): bool
     {
         return true;

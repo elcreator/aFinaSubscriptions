@@ -121,7 +121,7 @@ it('reports a change the provider rejects without changing anything', function (
 });
 
 it('refuses every command when the package is switched off', function () {
-    $this->app = afsubBoot(['enable' => false]);
+    $this->app = afsubBoot(['enabled' => false]);
 
     expect(afsubRefusal(fn () => afsubCheckout()))->toBe('disabled');
 });
