@@ -123,6 +123,12 @@
                     <th>{{ $ui->t('ui_grace_until') }}</th><td>{{ $ui->when($data['grace_until']) }}</td></tr>
                 <tr><th>{{ $ui->t('ui_access_until') }}</th><td>{{ $ui->when($data['access_until']) }}</td>
                     <th>{{ $ui->t('ui_ended_at') }}</th><td>{{ $ui->when($data['ended_at']) }} @if($data['revoke_reason']) ({{ $ui->t('ui_revoked_' . $data['revoke_reason']) }}) @endif</td></tr>
+                @if($data['erasure_requested_at'])
+                <tr><th>{{ $ui->t('ui_erasure_requested') }}</th><td colspan="3">{{ $ui->when($data['erasure_requested_at']) }} · {{ $ui->t('ui_erasure_requested_hint') }}</td></tr>
+                @endif
+                @if($data['erased_at'])
+                <tr><th>{{ $ui->t('ui_erased_at') }}</th><td colspan="3">{{ $ui->when($data['erased_at']) }}</td></tr>
+                @endif
                 @if($data['withdrawal'])
                 <tr><th>{{ $ui->t('ui_withdrawal') }}</th><td colspan="3">{{ $ui->t('ui_withdrawal_' . $data['withdrawal']['reason'], ['until' => $ui->when($data['withdrawal']['closes_at'])]) }}</td></tr>
                 @endif

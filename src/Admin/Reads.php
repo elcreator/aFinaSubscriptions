@@ -164,6 +164,8 @@ final class Reads
             'revoked_at' => $row->revoked_at,
             'revoke_reason' => $row->revoke_reason,
             'attention' => $row->attention,
+            'erasure_requested_at' => $row->erasure_requested_at,
+            'erased_at' => $row->erased_at,
             'paid_periods' => $paid,
             'mails' => $mails,
             'consent' => $consent === null ? null : ['mode' => $consent['mode'], 'accepted_at' => $consent['accepted_at'], 'text_version' => $consent['text_version'],
@@ -210,6 +212,10 @@ final class Reads
             'failing_mails' => $this->mails->failing(),
             'open_refunds' => $this->openRefunds(),
             'awaiting_credit_decisions' => $this->revocations?->awaitingCount() ?? 0,
+            // Subject erasures that wait for a subscription to stop billing (docs/privacy.md).
+            'erasure_requests' => array_map(fn ($row) => $this->summary($row), DB::table(SubscriptionStore::TABLE)
+                ->whereNotNull('erasure_requested_at')->whereNull('erased_at')->when($environment !== null, static fn ($q) => $q->where('environment', $environment))
+                ->orderBy('erasure_requested_at')->orderBy('id')->limit(self::PAGE_SIZE)->get()->all()),
         ];
     }
 

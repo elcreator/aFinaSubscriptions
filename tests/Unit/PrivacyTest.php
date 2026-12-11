@@ -1,0 +1,199 @@
+<?php
+
+use Elcreator\aFina\Privacy\SharedSubject;
+use Elcreator\aFinaSubscriptions\aFinaSubscriptionsServiceProvider;
+use Elcreator\aFinaSubscriptions\Privacy\SubjectData;
+use Elcreator\aFinaSubscriptions\Privacy\SubjectListener;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    $this->app = afsubBoot();
+});
+
+/** Asks the packages the way aFina's subject commands do, with sharing switched on unless told otherwise. */
+function afsubAsk(string $action, ?string $userId = '42', bool $dryRun = true, array $extra = [], bool $shared = true, ?string $email = null): array
+{
+    Illuminate\Container\Container::getInstance()['config']->set(SharedSubject::SETTING, $shared);
+
+    return (new SharedSubject())->ask($action, SharedSubject::subject($email, $userId, []), $dryRun, $extra);
+}
+
+function afsubErase(string $userId = '42'): array
+{
+    return afsubAsk('erase', $userId, false, ['actor' => 'admin:1', 'reason' => 'Art. 17 request', 'erasure_id' => 'er-1']);
+}
+
+/**
+ * The package's own answer before aFina normalises it: aFina keeps only package, locations, found, exported and
+ * erased of a package answer for now, so needs_review is read here.
+ */
+function afsubListen(string $action, bool $dryRun = true): array
+{
+    $app = Illuminate\Container\Container::getInstance();
+    $app['config']->set(SharedSubject::SETTING, true);
+    $answers = array_values(array_filter($app['events']->dispatch(SubjectListener::EVENT, [['action' => $action,
+        'subject' => SharedSubject::subject(null, '42', []), 'dry_run' => $dryRun, 'actor' => 'admin:1', 'reason' => 'Art. 17 request', 'erasure_id' => 'er-1']])));
+
+    return $answers[0] ?? [];
+}
+
+/** An active subscription of user 42 that the provider canceled and that ended after its period. */
+function afsubEnded(): string
+{
+    $uuid = afsubActive();
+    afsubAt('2027-01-06 10:00:00');
+    afsubWebhook('evt_sub_2', 'subscription.deleted', afsubState($uuid, ['status' => 'canceled', 'canceled_at' => AFSUB_PERIOD_END,
+        'occurred_at' => '2027-01-06T09:59:30.000Z']));
+    afsubDeliver();
+
+    return $uuid;
+}
+
+it('finds the subject by user id only, without exporting or erasing while sharing is off', function () {
+    $uuid = afsubActive();
+
+    $find = afsubAsk('find', shared: false);
+
+    expect($find)->toHaveCount(1)
+        ->and($find[0]['package'])->toBe('aFinaSubscriptions')
+        ->and($find[0]['locations'])->toContain('afsub_subscriptions', 'afsub_members', 'afsub_periods', 'afsub_consents')
+        ->and($find[0]['found'])->toBeGreaterThan(3)
+        ->and(afsubAsk('find', '43'))->toBe([])
+        ->and(afsubAsk('find', null, email: 'jana@example.com'))->toBe([])
+        ->and(afsubAsk('export', dryRun: false, shared: false))->toBe([])
+        ->and(afsubAsk('erase', dryRun: false, extra: ['actor' => 'a', 'reason' => 'r'], shared: false))->toBe([])
+        ->and(afsubRow($uuid)->local_user_id)->toBe('42');
+});
+
+it('exports the subscriptions with their periods, consent and member row, and nothing of another user', function () {
+    $uuid = afsubActive();
+    afsubCheckout('silver-monthly', 43, 'form-2');
+
+    $answer = afsubAsk('export', dryRun: false)[0];
+    $exported = $answer['exported'];
+
+    expect(array_column($exported['afsub_subscriptions'], 'uuid'))->toBe([$uuid])
+        ->and(array_column($exported['afsub_periods'], 'invoice_ref'))->toBe(['in_1'])
+        ->and($exported['afsub_consents'])->toHaveCount(1)
+        ->and(array_column($exported['afsub_members'], 'local_user_id'))->toBe(['42'])
+        ->and(json_encode($exported))->not->toContain('"43"')
+        ->and(afsubAsk('export')[0])->not->toHaveKey('exported');
+});
+
+it('erases an ended subscription: the user is unlinked, the payment records stay, a second run finds nothing', function () {
+    $other = afsubCheckout('silver-monthly', 43, 'form-2');
+    $uuid = afsubEnded();
+    $id = (int) afsubRow($uuid)->id;
+    DB::table('afsub_history')->insert(['subscription_id' => $id, 'at' => '2026-12-07T10:00:00.000Z', 'kind' => 'withdrawal', 'actor_id' => 'member:42']);
+    DB::table('afsub_history')->insert(['subscription_id' => $id, 'at' => '2026-12-07T10:00:01.000Z', 'kind' => 'revoked', 'actor_id' => 'manager:7']);
+    DB::table('afsub_mails')->insert(['subscription_id' => $id, 'kind' => 'cancel', 'ref' => 'x', 'status' => 'pending', 'data' => '{"plan":"Silver"}']);
+
+    $dry = afsubAsk('erase')[0];
+    $answer = afsubErase()[0];
+    $row = afsubRow($uuid);
+
+    expect($dry)->not->toHaveKey('erased')
+        ->and($dry)->not->toHaveKey('needs_review')
+        ->and($answer['erased'])->toBeGreaterThan(0)
+        ->and($row)->toMatchObject(['local_user_id' => SubjectData::ERASED_USER, 'intent_key' => null, 'erasure_id' => 'er-1', 'status' => 'ended'])
+        ->and($row->erased_at)->not->toBeNull()
+        ->and(afsubMember())->toBeNull()
+        ->and(DB::table('afsub_checkouts')->where('local_user_id', '42')->count())->toBe(0)
+        ->and(DB::table('afsub_periods')->where('subscription_id', $id)->count())->toBe(1)
+        ->and(DB::table('afsub_consents')->where('subscription_id', $id)->value('local_user_id'))->toBe(SubjectData::ERASED_USER)
+        ->and(DB::table('afsub_history')->where('subscription_id', $id)->whereNotNull('actor_id')->orderBy('id')->pluck('actor_id')->all())
+        ->toBe([SubjectData::ERASED_ACTOR, 'manager:7'])
+        ->and(DB::table('afsub_mails')->where('subscription_id', $id)->where('status', 'pending')->count())->toBe(0)
+        ->and(afsubRow($other)->local_user_id)->toBe('43')
+        ->and(afsubAsk('find'))->toBe([]);
+});
+
+it('leaves a subscription that still bills for review and marks it, keeping the member level', function () {
+    $uuid = afsubActive();
+
+    $dry = afsubListen('erase');
+    $kernel = afsubErase()[0];
+    $answer = afsubListen('erase', false);
+    $row = afsubRow($uuid);
+
+    expect($dry['needs_review'])->toBe([['location' => 'afsub_subscriptions', 'id' => (int) $row->id, 'reason' => SubjectData::NOT_ENDED]])
+        ->and($kernel['erased'])->toBe(0)
+        ->and($kernel['found'])->toBeGreaterThan(0)
+        ->and($answer['erased'])->toBe(0)
+        ->and($answer['needs_review'][0]['reason'])->toBe(SubjectData::NOT_ENDED)
+        ->and($row)->toMatchObject(['local_user_id' => '42', 'status' => 'active', 'erased_at' => null])
+        ->and($row->erasure_requested_at)->not->toBeNull()
+        ->and(afsubMember()->level)->toBe('silver')
+        ->and($this->app->make(Elcreator\aFinaSubscriptions\Admin\Reads::class)->health()['erasure_requests'][0]['id'])->toBe($uuid);
+});
+
+it('reviews a subscription ended here while the provider may still bill it', function () {
+    $uuid = afsubActive();
+    afsubAt('2027-01-07 09:59:00');
+    $this->app->make(Elcreator\aFinaSubscriptions\Ticker::class)->run();
+
+    $answer = afsubListen('erase', false);
+
+    expect(afsubRow($uuid))->toMatchObject(['status' => 'ended', 'provider_status' => 'active', 'local_user_id' => '42'])
+        ->and($answer['needs_review'][0]['reason'])->toBe(SubjectData::PROVIDER_BILLING);
+});
+
+it('reviews an ended subscription with a refund in flight', function () {
+    $uuid = afsubEnded();
+    $row = afsubRow($uuid);
+    DB::table('afsub_refunds')->insert(['uuid' => 'r-1', 'subscription_id' => $row->id, 'period_id' => DB::table('afsub_periods')->value('id'),
+        'kind' => 'end_now', 'payment_id' => 'pi_in_1', 'amount_minor' => 690, 'currency' => 'EUR', 'idempotency_key' => 'k', 'reason' => 'r',
+        'actor_id' => 'manager:1', 'status' => 'pending']);
+
+    expect(afsubListen('erase', false)['needs_review'][0]['reason'])->toBe(SubjectData::REFUND_OPEN)
+        ->and(afsubRow($uuid)->local_user_id)->toBe('42');
+});
+
+it('erases an abandoned checkout but reviews one that can still be paid', function () {
+    $uuid = afsubCheckout();
+
+    $open = afsubListen('erase', false);
+    afsubAt('2026-12-10 10:00:00');
+    $later = afsubListen('erase', false);
+
+    expect($open['needs_review'][0]['reason'])->toBe(SubjectData::OPEN_CHECKOUT)
+        ->and($later)->not->toHaveKey('needs_review')
+        ->and(afsubRow($uuid)->local_user_id)->toBe(SubjectData::ERASED_USER);
+});
+
+it('never links an erased subscription again when its events are replayed', function () {
+    $uuid = afsubEnded();
+    afsubErase();
+    $applier = $this->app->make(Elcreator\aFinaSubscriptions\Subscriptions\StateApplier::class);
+    $changed = afsubEvents(Elcreator\aFina\Events\Subscriptions\SubscriptionContract::CHANGED);
+    $paid = afsubEvents(Elcreator\aFina\Events\Subscriptions\SubscriptionContract::INVOICE_PAID);
+
+    $receipts = [$applier->changed($changed[0]), $applier->invoicePaid($paid[0])];
+    $settled = $applier->settleWaiting((string) afsubRow($uuid)->connection_id, 'sub_1');
+
+    expect($receipts[0])->toBe(['skipped' => 'erased'])
+        ->and($settled)->toBe(0)
+        ->and(afsubRow($uuid))->toMatchObject(['local_user_id' => SubjectData::ERASED_USER, 'status' => 'ended'])
+        ->and(DB::table('afsub_members')->count())->toBe(0);
+});
+
+it('refuses an erasure without an actor and a reason, and changes nothing', function () {
+    $uuid = afsubEnded();
+
+    $answer = afsubAsk('erase', dryRun: false, extra: ['erasure_id' => 'er-1'])[0];
+
+    expect($answer['error'])->toBe('listener_failed')
+        ->and(afsubRow($uuid)->local_user_id)->toBe('42');
+});
+
+it('answers for its data while the package is switched off', function () {
+    $this->app = afsubBoot(['enabled' => false]);
+    (new aFinaSubscriptionsServiceProvider($this->app))->boot();
+    DB::table('afsub_subscriptions')->insert(['uuid' => '00000000-0000-4000-8000-000000000001', 'environment' => 'live', 'local_user_id' => '42',
+        'connection_id' => 'c', 'subscription_ref' => 'sub_9', 'status' => 'ended', 'provider_status' => 'canceled']);
+
+    expect($this->app['events']->hasListeners(SubjectListener::EVENT))->toBeTrue()
+        ->and(afsubAsk('find')[0]['found'])->toBe(1)
+        ->and(afsubErase()[0]['erased'])->toBe(1)
+        ->and(DB::table('afsub_subscriptions')->value('local_user_id'))->toBe(SubjectData::ERASED_USER);
+});

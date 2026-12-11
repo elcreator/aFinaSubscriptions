@@ -283,7 +283,7 @@ final class StateApplier
     {
         $row = $this->store->find($id);
 
-        if ($row === null) {
+        if ($row === null || $row->erased_at !== null) {
             return null;
         }
 
@@ -342,7 +342,7 @@ final class StateApplier
     {
         $row = $this->store->findByRef($connectionId, $subscriptionRef);
 
-        if ($row === null) {
+        if ($row === null || $row->erased_at !== null) {
             return 0;
         }
 
@@ -452,6 +452,8 @@ final class StateApplier
     {
         return match (true) {
             $row === null => 'unlinked',
+            // Erased for a data subject: a replay or a late event never links the user again (a paid invoice stays unlinked).
+            $row->erased_at !== null => 'erased',
             $row->connection_id !== $connectionId || $row->environment !== $environment => 'other_connection',
             $row->subscription_ref !== null && $row->subscription_ref !== $ref => 'local_ref_conflict',
             default => $row,
