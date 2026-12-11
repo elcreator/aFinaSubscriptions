@@ -725,7 +725,7 @@ final class Refunds
     /**
      * Links the period's own refund still lacking its kernel id to $refundId when the kernel's record of that refund
      * carries the row's key, however long the answer took: the linked row; false when the record carries another key
-     * (not this refund); null without such a row or record.
+     * (not this refund); null without such a row, record or key.
      */
     public function link(object $period, string $refundId): object|false|null
     {
@@ -739,6 +739,11 @@ final class Refunds
         foreach (($this->queries)()->forPayment((string) $open->payment_id) as $record) {
             if ($record->uuid !== $refundId) {
                 continue;
+            }
+
+            // A provider refund carries no key: it may still turn out to be ours, so the caller's waiting window decides.
+            if ($record->idempotencyKey === null) {
+                return null;
             }
 
             if ($record->idempotencyKey !== $open->idempotency_key) {
