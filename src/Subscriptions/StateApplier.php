@@ -62,83 +62,91 @@ final class StateApplier
             return ['skipped' => $row];
         }
 
-        $receipt = DB::transaction(function () use ($event, $p, $connectionId, $ref, $row) {
-            $member = $this->members->lock((string) $row->environment, (string) $row->local_user_id);
-            $row = $this->store->lock((int) $row->id);
-            $revision = (int) $p['revision'];
+        try {
+            $receipt = DB::transaction(fn () => $this->applyChanged($event, $p, $connectionId, $ref, $row), 3);
+        } catch (ErasedMeanwhile) {
+            return ['skipped' => 'erased'];
+        }
 
-            if ($revision <= (int) $row->kernel_revision) {
-                return ['skipped' => 'stale', 'revision' => (int) $row->kernel_revision];
-            }
-
-            $status = (string) $p['status'];
-            $observedAt = (string) $p['observed_at'];
-
-            // An active state ends the failures observed before it; later ones start the next series.
-            if ($status === SubscriptionContract::ACTIVE && $row->failing_since !== null && strcmp((string) $row->failing_since, $observedAt) <= 0) {
-                $row = $this->store->update($row, ['failing_since' => null]);
-            }
-
-            $row = $this->applyHeldFailures($row, $connectionId, $ref, $status === SubscriptionContract::ACTIVE ? $observedAt : null);
-            $environment = (string) $row->environment;
-            $plan = $this->prices->planFor((string) $p['price_ref'], $connectionId, $environment);
-            $pending = is_array($p['pending_change'] ?? null) ? $p['pending_change'] : null;
-            $pendingPlan = $pending === null ? null : $this->prices->planFor((string) $pending['price_ref'], $connectionId, $environment);
-            // An upgrade the provider applies only once its prorated invoice is paid (K51b); until then the old price bills.
-            $update = is_array($p['pending_update'] ?? null) ? $p['pending_update'] : null;
-            $updatePlan = $update === null ? null : $this->prices->planFor((string) $update['price_ref'], $connectionId, $environment);
-            [$pastDueSince, $graceUntil, $failing] = $this->grace($row, $status, (string) $p['observed_at']);
-            $linking = $row->subscription_ref === null;
-            $previousPlan = $row->plan_code;
-
-            $row = $this->store->update($row, [
-                'subscription_ref' => $ref,
-                'provider_status' => $status,
-                'price_ref' => (string) $p['price_ref'],
-                'plan_code' => $plan?->code,
-                'current_period_start' => Time::canonical($p['current_period_start'] ?? null),
-                'current_period_end' => Time::canonical($p['current_period_end'] ?? null),
-                'cancel_at_period_end' => (bool) $p['cancel_at_period_end'],
-                'canceled_at' => Time::canonical($p['canceled_at'] ?? null),
-                'pending_price_ref' => $pending['price_ref'] ?? null,
-                'pending_effective_at' => Time::canonical($pending['effective_at'] ?? null),
-                'pending_plan_code' => $pendingPlan?->code,
-                'pending_update_ref' => $update === null ? null : (string) $update['invoice_id'],
-                'pending_update_plan_code' => $updatePlan?->code,
-                'failing_since' => $failing,
-                'past_due_since' => $pastDueSince,
-                'grace_until' => $graceUntil,
-                'kernel_revision' => $revision,
-                'observed_at' => (string) $p['observed_at'],
-                // The price names no plan, or two: no level until config or the mapping says which.
-                'attention' => $plan === null ? 'unknown_price' : null,
-                'reconciled_at' => null,
-            ]);
-
-            $receipt = ['applied' => $revision];
-            Refunds::reconcileCancels((int) $row->id, $status, $observedAt);
-
-            if ($previousPlan !== null && $plan !== null && $previousPlan !== $plan->code) {
-                $this->history->record((int) $row->id, $observedAt, History::PLAN, (string) $previousPlan, $plan->code);
-            }
-
-            if ($linking) {
-                $this->checkouts->release((int) $row->id);
-
-                foreach ($this->periods->waiting($connectionId, $ref) as $period) {
-                    [$row, $settled] = $this->periods->settle($period, $row);
-                    $receipt['periods'][] = $settled;
-                }
-            }
-
-            $row = $this->rederive($row, $observedAt);
-            $this->members->sync($member, (string) $p['observed_at'], $row, $event->event_id);
-
-            return $receipt + ['status' => $row->status];
-        }, 3);
         $this->afterCommit((int) $row->id);
 
         return $receipt;
+    }
+
+    /** @return array<string, mixed> receipt */
+    private function applyChanged(IntegrationEvent $event, array $p, string $connectionId, string $ref, object $row): array
+    {
+        [$member, $row] = $this->lockLinked($row);
+        $revision = (int) $p['revision'];
+
+        if ($revision <= (int) $row->kernel_revision) {
+            return ['skipped' => 'stale', 'revision' => (int) $row->kernel_revision];
+        }
+
+        $status = (string) $p['status'];
+        $observedAt = (string) $p['observed_at'];
+
+        // An active state ends the failures observed before it; later ones start the next series.
+        if ($status === SubscriptionContract::ACTIVE && $row->failing_since !== null && strcmp((string) $row->failing_since, $observedAt) <= 0) {
+            $row = $this->store->update($row, ['failing_since' => null]);
+        }
+
+        $row = $this->applyHeldFailures($row, $connectionId, $ref, $status === SubscriptionContract::ACTIVE ? $observedAt : null);
+        $environment = (string) $row->environment;
+        $plan = $this->prices->planFor((string) $p['price_ref'], $connectionId, $environment);
+        $pending = is_array($p['pending_change'] ?? null) ? $p['pending_change'] : null;
+        $pendingPlan = $pending === null ? null : $this->prices->planFor((string) $pending['price_ref'], $connectionId, $environment);
+        // An upgrade the provider applies only once its prorated invoice is paid (K51b); until then the old price bills.
+        $update = is_array($p['pending_update'] ?? null) ? $p['pending_update'] : null;
+        $updatePlan = $update === null ? null : $this->prices->planFor((string) $update['price_ref'], $connectionId, $environment);
+        [$pastDueSince, $graceUntil, $failing] = $this->grace($row, $status, (string) $p['observed_at']);
+        $linking = $row->subscription_ref === null;
+        $previousPlan = $row->plan_code;
+
+        $row = $this->store->update($row, [
+            'subscription_ref' => $ref,
+            'provider_status' => $status,
+            'price_ref' => (string) $p['price_ref'],
+            'plan_code' => $plan?->code,
+            'current_period_start' => Time::canonical($p['current_period_start'] ?? null),
+            'current_period_end' => Time::canonical($p['current_period_end'] ?? null),
+            'cancel_at_period_end' => (bool) $p['cancel_at_period_end'],
+            'canceled_at' => Time::canonical($p['canceled_at'] ?? null),
+            'pending_price_ref' => $pending['price_ref'] ?? null,
+            'pending_effective_at' => Time::canonical($pending['effective_at'] ?? null),
+            'pending_plan_code' => $pendingPlan?->code,
+            'pending_update_ref' => $update === null ? null : (string) $update['invoice_id'],
+            'pending_update_plan_code' => $updatePlan?->code,
+            'failing_since' => $failing,
+            'past_due_since' => $pastDueSince,
+            'grace_until' => $graceUntil,
+            'kernel_revision' => $revision,
+            'observed_at' => (string) $p['observed_at'],
+            // The price names no plan, or two: no level until config or the mapping says which.
+            'attention' => $plan === null ? 'unknown_price' : null,
+            'reconciled_at' => null,
+        ]);
+
+        $receipt = ['applied' => $revision];
+        Refunds::reconcileCancels((int) $row->id, $status, $observedAt);
+
+        if ($previousPlan !== null && $plan !== null && $previousPlan !== $plan->code) {
+            $this->history->record((int) $row->id, $observedAt, History::PLAN, (string) $previousPlan, $plan->code);
+        }
+
+        if ($linking) {
+            $this->checkouts->release((int) $row->id);
+
+            foreach ($this->periods->waiting($connectionId, $ref) as $period) {
+                [$row, $settled] = $this->periods->settle($period, $row);
+                $receipt['periods'][] = $settled;
+            }
+        }
+
+        $row = $this->rederive($row, $observedAt);
+        $this->members->sync($member, (string) $p['observed_at'], $row, $event->event_id);
+
+        return $receipt + ['status' => $row->status];
     }
 
     /** @return array<string, mixed> receipt */
@@ -150,9 +158,8 @@ final class StateApplier
         $found = $this->linkable($this->store->resolve($connectionId, $ref, $p['local_ref'] ?? null), $connectionId, $ref, (string) $p['environment']);
         $row = is_object($found) ? $found : null;
 
-        $receipt = DB::transaction(function () use ($event, $p, $ref, $row) {
-            $member = $row === null ? null : $this->members->lock((string) $row->environment, (string) $row->local_user_id);
-            $row = $row === null ? null : $this->store->lock((int) $row->id);
+        $apply = fn (?object $row): array => DB::transaction(function () use ($event, $p, $ref, $row) {
+            [$member, $row] = $row === null ? [null, null] : $this->lockLinked($row);
             [$period, $created] = $this->periods->record($event);
 
             if (in_array($period->status, PeriodSettler::SETTLED, true)) {
@@ -179,6 +186,14 @@ final class StateApplier
 
             return $receipt + ['status' => $row->status];
         }, 3);
+
+        try {
+            $receipt = $apply($row);
+        } catch (ErasedMeanwhile) {
+            // Erased since it was read: the payment is recorded as for any erased subscription, unlinked.
+            $row = null;
+            $receipt = $apply(null);
+        }
 
         if ($row !== null) {
             $this->afterCommit((int) $row->id);
@@ -208,30 +223,37 @@ final class StateApplier
             return ['held' => true];
         }
 
-        return DB::transaction(function () use ($event, $p, $found) {
-            $member = $this->members->lock((string) $found->environment, (string) $found->local_user_id);
-            $row = $this->store->lock((int) $found->id);
-            $failedAt = (string) $p['failed_at'];
+        try {
+            return DB::transaction(fn () => $this->applyFailed($event, $p, $found), 3);
+        } catch (ErasedMeanwhile) {
+            return ['skipped' => 'erased'];
+        }
+    }
 
-            // An unpaid top-up of an upgrade still deferred leaves the paid plan billing: no grace window, no dunning, only the history.
-            // An upgrade applied at once bills the new price, so its failure counts like any other.
-            if (($p['billing_reason'] ?? null) === 'update' && $row->pending_update_ref !== null && $row->pending_update_ref === (string) $p['invoice_id']) {
-                $this->history->record((int) $row->id, $failedAt, History::FAILED, null, 'update');
+    /** @return array<string, mixed> receipt */
+    private function applyFailed(IntegrationEvent $event, array $p, object $found): array
+    {
+        [$member, $row] = $this->lockLinked($found);
+        $failedAt = (string) $p['failed_at'];
 
-                return ['skipped' => 'update_invoice'];
-            }
+        // An unpaid top-up of an upgrade still deferred leaves the paid plan billing: no grace window, no dunning, only the history.
+        // An upgrade applied at once bills the new price, so its failure counts like any other.
+        if (($p['billing_reason'] ?? null) === 'update' && $row->pending_update_ref !== null && $row->pending_update_ref === (string) $p['invoice_id']) {
+            $this->history->record((int) $row->id, $failedAt, History::FAILED, null, 'update');
 
-            // A failure of an invoice paid since, or older than the last payment, starts no grace window.
-            if ($row->last_paid_at !== null && strcmp($failedAt, (string) $row->last_paid_at) <= 0) {
-                return ['skipped' => 'paid_since'];
-            }
+            return ['skipped' => 'update_invoice'];
+        }
 
-            $this->history->record((int) $row->id, $failedAt, History::FAILED);
-            $row = $this->rederive($this->failed($row, $failedAt), $failedAt);
-            $this->members->sync($member, $failedAt, $row, $event->event_id);
+        // A failure of an invoice paid since, or older than the last payment, starts no grace window.
+        if ($row->last_paid_at !== null && strcmp($failedAt, (string) $row->last_paid_at) <= 0) {
+            return ['skipped' => 'paid_since'];
+        }
 
-            return ['failing_since' => $row->failing_since, 'status' => $row->status];
-        }, 3);
+        $this->history->record((int) $row->id, $failedAt, History::FAILED);
+        $row = $this->rederive($this->failed($row, $failedAt), $failedAt);
+        $this->members->sync($member, $failedAt, $row, $event->event_id);
+
+        return ['failing_since' => $row->failing_since, 'status' => $row->status];
     }
 
     /** Applies the failed attempt at $failedAt to a locked row: the earliest failure opens the grace window. */
@@ -287,26 +309,32 @@ final class StateApplier
             return null;
         }
 
-        return DB::transaction(function () use ($row) {
-            $member = $this->members->lock((string) $row->environment, (string) $row->local_user_id);
-            $row = $this->store->lock((int) $row->id);
-            $deadline = $row->deadline_at;
+        try {
+            return DB::transaction(fn () => $this->applyDeadline($row), 3);
+        } catch (ErasedMeanwhile) {
+            return null;
+        }
+    }
 
-            if ($deadline === null || strcmp($this->clock->now(), (string) $deadline) < 0) {
-                return null;
-            }
+    private function applyDeadline(object $row): ?object
+    {
+        [$member, $row] = $this->lockLinked($row);
+        $deadline = $row->deadline_at;
 
-            $before = $row->status;
-            $row = $this->rederive($row, (string) $deadline);
+        if ($deadline === null || strcmp($this->clock->now(), (string) $deadline) < 0) {
+            return null;
+        }
 
-            if ($row->status === $before) {
-                return null;
-            }
+        $before = $row->status;
+        $row = $this->rederive($row, (string) $deadline);
 
-            $this->members->sync($member, (string) $deadline, $row, 'deadline:' . $row->uuid);
+        if ($row->status === $before) {
+            return null;
+        }
 
-            return $row;
-        }, 3);
+        $this->members->sync($member, (string) $deadline, $row, 'deadline:' . $row->uuid);
+
+        return $row;
     }
 
     /**
@@ -346,9 +374,8 @@ final class StateApplier
             return 0;
         }
 
-        $count = DB::transaction(function () use ($row, $connectionId, $subscriptionRef) {
-            $member = $this->members->lock((string) $row->environment, (string) $row->local_user_id);
-            $row = $this->store->lock((int) $row->id);
+        $settle = function () use ($row, $connectionId, $subscriptionRef) {
+            [$member, $row] = $this->lockLinked($row);
             $count = 0;
             $paidAt = null;
 
@@ -364,7 +391,14 @@ final class StateApplier
             }
 
             return $count;
-        }, 3);
+        };
+
+        try {
+            $count = DB::transaction($settle, 3);
+        } catch (ErasedMeanwhile) {
+            return 0;
+        }
+
         $this->afterCommit((int) $row->id);
 
         return $count;
@@ -445,6 +479,21 @@ final class StateApplier
         }
 
         return $this->plans->rank($settled->level) < $this->plans->rank($now->level) ? $settled->code : $now->code;
+    }
+
+    /**
+     * Locks the member, then the subscription read before the transaction. An erasure that committed in between
+     * unlinked the user read: the transaction rolls back, with the member row lock() may have recreated.
+     *
+     * @return array{0: object, 1: object} the member and the locked row
+     * @throws ErasedMeanwhile
+     */
+    private function lockLinked(object $row): array
+    {
+        $member = $this->members->lock((string) $row->environment, (string) $row->local_user_id);
+        $locked = $this->store->lock((int) $row->id);
+
+        return $locked->erased_at === null ? [$member, $locked] : throw new ErasedMeanwhile();
     }
 
     /** The row, or why a kernel event cannot be applied to it. */
