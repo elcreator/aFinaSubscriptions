@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Docs: `docs/configuration.md` lists every option of the package and where it is set; a test keeps it complete.
 - Changed: README shortened to a pitch, features and install; the manuals moved to new `docs/` pages.
 - A plan change within a level (monthly to yearly) publishes `MembershipLevelChanged` with a new revision, the same level and reason `plan_changed`.
 - With `upgrade.grant_on = paid` and a capable provider (aFina `ChangesPriceWhenPaid`), an upgrade moves the price only once its prorated invoice is paid; the old plan bills meanwhile, another upgrade waits (`upgrade_pending`), a failed top-up starts no grace window or dunning.

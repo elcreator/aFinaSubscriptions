@@ -1,5 +1,7 @@
 # Configuration
 
+This page lists every option of this package and where it is set. Options of the aFina kernel are in [aFina configuration](https://github.com/elcreator/aFina/blob/main/docs/configuration.md); they are not repeated here.
+
 Put the settings under `cms.settings.aFinaSubscriptions`; `config/aFinaSubscriptions.php` documents every key. The package has no built-in levels, plans, VAT rate or provider.
 
 ```php
@@ -23,3 +25,99 @@ Each plan's provider price is looked up in two places, in this order:
 An incoming price is matched back to its plan the same way. If no plan has that price, or two plans do, nothing is granted: the subscription is flagged `unknown_price` for attention.
 
 An invalid plan config makes the consumer fail permanently with `CONFIG_INVALID`, listing every problem at once.
+
+## Where options are set
+
+| Place | What |
+| --- | --- |
+| File | Every key in the tables below. Override them in `core/custom/config/cms/settings/aFinaSubscriptions.php`; it is merged over the defaults in `config/aFinaSubscriptions.php`. Set only the keys you change. |
+| Environment variables | None. The package reads no environment variable. Use the file, and put no credentials in it: the payment connection holds them in aFina. |
+| Manager | No settings screen. The Subscriptions module only shows data (see [Manager module](manager.md)). Permissions are set per role (see below). |
+| aFina mapping | `plan_price` per connection: the provider price of a plan, with the plan code as the key. It wins over `price_refs`. |
+| Language file | `withdrawal_text_service` and `withdrawal_text_content` (the checkout box). Bump `withdrawal.text_version` when you change the text. |
+
+The tick (`afsub:tick`) and the consumers read the file when the application boots. A process that stays running, such as a queue worker, needs a restart after a change. Clear the cache if your site caches configuration.
+
+## Options in `cms.settings.aFinaSubscriptions`
+
+Values outside the stated range are replaced by the default.
+
+### Main
+
+| Key | Type, default | Meaning |
+| --- | --- | --- |
+| `enable` | bool, `true` | Off: no consumer, no schedule, no checkout. |
+| `levels` | list, `[]` | Membership levels, lowest first. The order decides upgrade (now) against downgrade (period end). |
+| `plans` | map, `[]` | Plans by code. See the example above and [States](states.md). |
+| `connections.live` | string or null, `null` | aFina connection id for live subscriptions. |
+| `connections.test` | string or null, `null` | aFina connection id for test subscriptions. |
+| `grace_days` | int 0-90, `7` | Days of access kept after a renewal fails, counted from the first failed attempt. |
+| `renewal_wait_hours` | int 0-168, `24` | Hours of access kept after a period ends while the renewal invoice is not paid yet. |
+| `allowances_on_update` | bool, `false` | Also grant allowances on a paid price change, not only on a new or renewed period. See [Events](events.md). |
+
+### Upgrade and checkout
+
+| Key | Type, default | Meaning |
+| --- | --- | --- |
+| `upgrade.grant_on` | `paid` or `immediate`, `paid` | `paid`: the higher level once the prorated invoice is paid. `immediate`: when the provider reports the new price. |
+| `checkout.ttl_minutes` | int 5-10080, `1440` | An open checkout blocks another one for the same member until it links a subscription or expires. |
+
+### Withdrawal and tax
+
+See [Commands and withdrawal](commands.md) and [Legal basis](legal-basis.md).
+
+| Key | Type, default | Meaning |
+| --- | --- | --- |
+| `withdrawal.subscription_mode` | `service` or `content`, `service` | `service`: pro-rata refund within the period. `content`: the box waives the right once access starts. |
+| `withdrawal.period_days` | int 0-365, `14` | Days of the withdrawal period. |
+| `withdrawal.text_version` | string up to 32, `'1'` | Version of the checkout text. A checkout with another version is refused. |
+| `withdrawal.retention_years` | int 1-10, `3` | Years consent evidence is kept after the subscription ended. |
+| `tax.rate_bp` | int or null, `null` | Tax rate of the period orders in basis points (2300 = 23 %). Plan prices include it. |
+| `tax.code` | string up to 32 or null, `null` | Tax code of the period orders. |
+
+### Orders
+
+| Key | Type, default | Meaning |
+| --- | --- | --- |
+| `orders.writer` | `auto`, `scommerce` or `records`, `auto` | `auto`: sCommerce when installed, else period records of this package. |
+| `orders.method_code` | string `[a-z][a-z0-9_]{0,31}`, `card` | aFina method code of the connection in sCommerce. |
+
+### Mails
+
+See [Mails](manager.md#mails).
+
+| Key | Type, default | Meaning |
+| --- | --- | --- |
+| `mails.enabled` | bool, `true` | Off: no mail at all. |
+| `mails.member` | bool, `true` | Mails to members. |
+| `mails.operator` | bool, `true` | Alerts to the operator. |
+| `mails.dunning_days` | list of days 0-90, `[0, 3]` | Days after the first failed renewal on which the member is told to pay. `[]` sends none. |
+| `mails.account_url` | absolute URL, `''` | The member's account page, linked from mails. |
+| `mails.operator_email` | email, `''` | Who is told of a failed refund or cancel. Empty: the site's `emailsender`. |
+| `mails.manager_url` | absolute URL, `''` | Manager URL for the link in operator mails. Set it: cron may see a localhost URL. |
+
+### Manager, MCP and reconcile
+
+| Key | Type, default | Meaning |
+| --- | --- | --- |
+| `manager.enabled` | bool, `true` | Registers the Subscriptions module in the manager. |
+| `mcp.enabled` | bool, `true` | Registers the tools when eMCP is installed. See [MCP tools](mcp.md). |
+| `mcp.server` | string, `content` | The eMCP server that gets the tools. |
+| `reconcile.pending_after_minutes` | int 1-10080, `60` | A price change still pending this long after its time is read back from the provider. |
+| `reconcile.every_minutes` | int 1-10080, `60` | At most one such read per subscription in this many minutes. |
+
+## Manager permissions
+
+Set per role in the manager. Administrator gets all three on install.
+
+| Permission | Meaning |
+| --- | --- |
+| `subscriptions_view` | See plans, subscribers, history, payments and mails. |
+| `subscriptions_manage` | Manage subscriptions. |
+| `subscriptions_refund` | Refund a period. A refund also needs the aFina permission `afina_refund`. |
+
+The role Membership manager has `subscriptions_view` and the aFina view permission, and cannot refund.
+
+## Kernel options this package reads
+
+`cms.settings.aFina.finance.refund_bank_days` (default 10) sets the bank delay shown in refund mails. It is an aFina option; see [aFina configuration](https://github.com/elcreator/aFina/blob/main/docs/configuration.md). The package also adds its consumers to `cms.settings.aFina.minimisation.recipients` itself; do not set that for it.
