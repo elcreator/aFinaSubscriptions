@@ -171,7 +171,7 @@ it('clears a marked reason and logs it, and refuses a row that is not marked', f
         ->and(DB::table('afsub_revocations')->where('id', $revocation)->first())->toMatchObject(['reason' => null, 'reason_review_at' => null])
         ->and(DB::table('afsub_history')->where('subscription_id', $id)->where('kind', 'reason_cleared')->orderBy('id')->get(['to', 'actor_id'])->map(fn ($r) => (array) $r)->all())
         ->toBe([['to' => 'afsub_refunds:' . $refund, 'actor_id' => 'manager:7'], ['to' => 'afsub_revocations:' . $revocation, 'actor_id' => 'manager:7']])
-        ->and($this->app->make(Elcreator\aFinaSubscriptions\Admin\Reads::class)->health()['reason_reviews'])->toBe(['count' => 0, 'items' => []])
+        ->and($this->app->make(Elcreator\aFinaSubscriptions\Admin\Reads::class)->health()['reason_reviews'])->toBe(['count' => 0, 'page' => 1, 'pages' => 1, 'items' => []])
         ->and(afsubRefusal(fn () => $reviews->clear('afsub_refunds', $refund, 'manager:7')))->toBe('reason_not_marked')
         ->and(afsubRefusal(fn () => $reviews->clear('afsub_history', 1, 'manager:7')))->toBe('reason_not_marked');
 });
@@ -658,4 +658,26 @@ it('sends no claimed mail once its subscription is erased before it goes out', f
         ->and($mailer->sent)->toBe([])
         ->and(afsubRow($uuid)->erased_at)->not->toBeNull()
         ->and(DB::table('afsub_mails')->where('status', 'sent')->count())->toBe(0);
+});
+
+it('filters the reason reviews by environment and pages them', function () {
+    [, $id] = afsubWithReasons();
+    DB::table('afsub_refunds')->where('subscription_id', $id)->update(['reason_review_at' => '2026-12-01T10:00:00.000Z']);
+    DB::table('afsub_revocations')->where('subscription_id', $id)->update(['reason_review_at' => '2026-12-02T10:00:00.000Z']);
+    $env = (string) DB::table('afsub_subscriptions')->where('id', $id)->value('environment');
+    $otherEnv = $env === 'live' ? 'test' : 'live';
+    $reads = $this->app->make(Elcreator\aFinaSubscriptions\Admin\Reads::class);
+    $size = Elcreator\aFinaSubscriptions\Admin\Reads::PAGE_SIZE;
+    foreach (range(1, $size) as $n) {
+        DB::table('afsub_refunds')->insert(['uuid' => "rp-$n", 'subscription_id' => $id, 'period_id' => 9100 + $n, 'kind' => 'end_now', 'payment_id' => "pp$n", 'amount_minor' => 1,
+            'currency' => 'EUR', 'idempotency_key' => "kp$n", 'reason' => 'x', 'actor_id' => 'manager:7', 'status' => 'confirmed', 'reason_review_at' => '2026-12-03T10:00:00.000Z']);
+    }
+
+    $second = $reads->health(7, $env, 2)['reason_reviews'];
+
+    expect($reads->health(7, $otherEnv)['reason_reviews'])->toBe(['count' => 0, 'page' => 1, 'pages' => 1, 'items' => []])
+        ->and($reads->health(7, $env)['reason_reviews']['count'])->toBe($size + 2)
+        ->and($second)->toMatchArray(['count' => $size + 2, 'page' => 2, 'pages' => 2])
+        ->and(count($second['items']))->toBe(2)
+        ->and($reads->reasonReviews(true, null, 99)['page'])->toBe(2);
 });

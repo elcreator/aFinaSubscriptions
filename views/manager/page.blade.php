@@ -138,7 +138,10 @@
             @endforelse
             </tbody>
         </table>
-        <p class="as-muted">{{ $data['count'] }}</p>
+        <p class="as-muted">{{ $ui->t('ui_page', ['page' => $data['page'], 'pages' => $data['pages'], 'total' => $data['count']]) }}
+            @if($data['page'] > 1) <a href="{{ $ui->url(['tab' => 'reasons', 'page' => $data['page'] - 1]) }}">←</a> @endif
+            @if($data['page'] < $data['pages']) <a href="{{ $ui->url(['tab' => 'reasons', 'page' => $data['page'] + 1]) }}">→</a> @endif
+        </p>
     @elseif($tab === 'member' && is_array($data))
         <h2>#{{ $data['user_id'] }} <span class="as-muted">{{ $data['email'] ?? '' }}</span> · {{ $data['plan_title'] ?? $data['plan'] }}
             <span class="as-status as-status-{{ $data['status'] }}">{{ $ui->t('status_' . $data['status']) }}</span></h2>

@@ -226,5 +226,5 @@ it('lists the reasons an erasure marked for review in subscriptions.health, by i
     [$error, $health] = afsubCall(HealthTool::class);
 
     expect($error)->toBeFalse()
-        ->and($health['reason_reviews'])->toBe(['count' => 1, 'items' => [['location' => 'afsub_revocations', 'id' => $row, 'subscription_id' => $id, 'marked_at' => '2026-12-11T10:00:00.000Z']]]);
+        ->and($health['reason_reviews'])->toBe(['count' => 1, 'page' => 1, 'pages' => 1, 'items' => [['location' => 'afsub_revocations', 'id' => $row, 'subscription_id' => $id, 'marked_at' => '2026-12-11T10:00:00.000Z']]]);
 });

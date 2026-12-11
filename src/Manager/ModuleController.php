@@ -163,7 +163,7 @@ final class ModuleController
         try {
             $data = match ($tab) {
                 'plans' => $reads->plans(),
-                'reasons' => $reads->reasonReviews(),
+                'reasons' => $reads->reasonReviews(true, null, (int) ($filters['page'] ?? 1)),
                 'member' => $reads->member($member),
                 default => $reads->subscribers($filters),
             };
