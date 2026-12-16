@@ -21,8 +21,11 @@ return new class extends Migration
             });
 
             // A refund that reached its provider cancel had ended access first.
-            DB::table('afsub_refunds')->whereNotNull('provider_cancel')->update(['ended_access_at' => DB::raw(
-                '(select revoked_at from afsub_subscriptions where afsub_subscriptions.id = afsub_refunds.subscription_id)')]);
+            // Query builder, not raw SQL: the site's table prefix must reach the subquery too.
+            DB::table('afsub_refunds')->whereNotNull('provider_cancel')->update([
+                'ended_access_at' => DB::table('afsub_subscriptions')->select('revoked_at')
+                    ->whereColumn('afsub_subscriptions.id', 'afsub_refunds.subscription_id'),
+            ]);
         }
     }
 
