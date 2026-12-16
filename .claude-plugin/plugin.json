@@ -1,0 +1,15 @@
+{
+  "name": "afinasubscriptions",
+  "displayName": "aFinaSubscriptions for Evolution CMS",
+  "version": "1.0.0",
+  "description": "Find memberships at risk on an Evolution CMS site through eMCP, explain one member's subscription, and carry out refunds, retries and credit decisions.",
+  "author": {
+    "name": "Artur Kyryliuk",
+    "email": "mail@artur.work"
+  },
+  "homepage": "https://github.com/elcreator/aFinaSubscriptions",
+  "repository": "https://github.com/elcreator/aFinaSubscriptions",
+  "license": "MIT",
+  "keywords": ["evolution-cms", "mcp", "subscriptions", "memberships", "afinasubscriptions"],
+  "dependencies": ["emcp"]
+}
