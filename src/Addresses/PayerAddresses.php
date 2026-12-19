@@ -12,6 +12,7 @@ use Elcreator\aFinaSubscriptions\State\Status;
 use Elcreator\aFinaSubscriptions\Subscriptions\Checkouts;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Time;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -127,6 +128,25 @@ final class PayerAddresses
      */
     public function purge(string $now, int $limit = 100): int
     {
+        $count = 0;
+
+        foreach (self::due($now)->orderBy('a.id')->limit($limit)->get(['a.id', 'a.subscription_id']) as $row) {
+            // A form or a payment may have come since the list was read. The subscription first, as its other writers do.
+            $count += DB::transaction(static function () use ($row, $now): int {
+                DB::table(SubscriptionStore::TABLE)->where('id', $row->subscription_id)->lockForUpdate()->first(['id']);
+                DB::table(self::TABLE)->where('id', $row->id)->lockForUpdate()->first(['id']);
+
+                return self::due($now)->where('a.id', $row->id)->exists()
+                    ? DB::table(self::TABLE)->where('id', $row->id)->update(['address' => null]) : 0;
+            }, 3);
+        }
+
+        return $count;
+    }
+
+    /** The addresses purge() may delete at $now. */
+    private static function due(string $now): Builder
+    {
         $before = Time::addDays($now, -self::KEEP_DAYS);
         $oldest = Time::addDays($now, -self::MAX_DAYS);
         // The provider may end the subscription long after access ended here: ended_at alone is too early.
@@ -135,7 +155,8 @@ final class PayerAddresses
                 $q->where(static fn ($c) => $c->whereNull($column)->orWhere($column, '<', $since));
             }
         };
-        $ids = DB::table(self::TABLE . ' as a')->join(SubscriptionStore::TABLE . ' as s', 's.id', '=', 'a.subscription_id')->whereNotNull('a.address')
+
+        return DB::table(self::TABLE . ' as a')->join(SubscriptionStore::TABLE . ' as s', 's.id', '=', 'a.subscription_id')->whereNotNull('a.address')
             ->where('a.updated_at', '<', Carbon::parse($before))
             ->where(static function ($q) use ($before, $oldest, $quiet) {
                 $q->where(static function ($over) use ($before, $quiet) {
@@ -153,9 +174,7 @@ final class PayerAddresses
                         ->where(static fn ($c) => $c->where('a.updated_at', '<', Carbon::parse($oldest))
                             ->orWhereNotExists(static fn ($u) => $u->from(Checkouts::CALLS . ' as u')->whereColumn('u.subscription_id', 's.id')));
                 });
-            })->orderBy('a.id')->limit($limit)->pluck('a.id');
-
-        return $ids->isEmpty() ? 0 : DB::table(self::TABLE)->whereIn('id', $ids->all())->update(['address' => null]);
+            });
     }
 
     /**

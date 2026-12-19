@@ -17,6 +17,8 @@ use Elcreator\aFinaSubscriptions\Subscriptions\Checkouts;
 use Elcreator\aFinaSubscriptions\Subscriptions\CommandResult;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionRefused;
 use Elcreator\aFinaSubscriptions\Ticker;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Events\Dispatcher;
 use Illuminate\Support\Facades\DB;
 use Seiger\sCommerce\Models\sOrder;
 
@@ -284,6 +286,28 @@ it('keeps the address of an ended subscription while a last payment may come', f
     'the provider still bills it' => [['provider_status' => 'active'], '2028-03-06T00:00:00.000Z', '2028-03-09T00:00:00.000Z'],
     'the provider has not told its state' => [['provider_status' => null, 'observed_at' => null], '2028-03-06T00:00:00.000Z', '2028-03-09T00:00:00.000Z'],
     'its first payment never came' => [['status' => 'incomplete', 'provider_status' => 'incomplete', 'ended_at' => null], '2028-01-09T00:00:00.000Z', '2028-01-11T00:00:00.000Z'],
+])->skip($withoutRule, 'needs an aFina with the address rule');
+
+it('keeps an address that a form or a payment needs again after the purge listed it', function (string $table, array $change) {
+    $uuid = afsubOpen(afsubAddress())->subscriptionId;
+    afsubPaid($uuid);
+    DB::table('afsub_subscriptions')->where('uuid', $uuid)->update(['status' => 'ended', 'provider_status' => 'canceled', 'ended_at' => '2027-02-01T00:00:00.000Z']);
+    $listed = false;
+    DB::connection()->setEventDispatcher(new Dispatcher());
+    DB::connection()->listen(static function (QueryExecuted $query) use (&$listed, $table, $change): void {
+        if (!$listed && str_starts_with($query->sql, 'select') && str_contains($query->sql, 'afsub_addresses')) {
+            $listed = true;
+            DB::table($table)->update($change);
+        }
+    });
+    $purged = $this->app->make(PayerAddresses::class)->purge('2027-03-04T00:00:00.000Z');
+
+    expect($listed)->toBeTrue()
+        ->and($purged)->toBe(0)
+        ->and(DB::table('afsub_addresses')->value('address'))->toContain($change['address'] ?? 'Bratislava');
+})->with([
+    'a new address' => ['afsub_addresses', ['address' => '{"city":"Nitra"}', 'updated_at' => '2027-03-03 23:59:59']],
+    'a late payment' => ['afsub_subscriptions', ['last_paid_at' => '2027-03-03T23:59:59.000Z']],
 ])->skip($withoutRule, 'needs an aFina with the address rule');
 
 it('never deletes the address of a subscription that gives access', function () {
