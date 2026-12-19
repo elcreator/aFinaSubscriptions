@@ -9,7 +9,6 @@ use Elcreator\aFinaSubscriptions\aFinaSubscriptionsServiceProvider;
 use Elcreator\aFinaSubscriptions\Orders\PeriodOrder;
 use Elcreator\aFinaSubscriptions\Plans\InvalidPlanConfig;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
-use Elcreator\aFinaSubscriptions\SCommerce\ElectronicPlans;
 use Elcreator\aFinaSubscriptions\SCommerce\SCommercePeriodOrders;
 use Elcreator\aFinaSubscriptions\Settings;
 use Illuminate\Container\Container;
@@ -19,6 +18,7 @@ use Seiger\sCommerce\Models\sOrder;
 /** The writer is built directly, so these run on PHP 8.3 too: only the stubs stand in for sCommerce. */
 beforeEach(function () {
     require_once dirname(__DIR__) . '/Support/SCommerceStubs.php';
+    require_once dirname(__DIR__) . '/Support/McpStubs.php'; // boot() registers the MCP tools
     sOrder::$missing = [];
 });
 
@@ -134,7 +134,7 @@ it('declares nothing while the package is switched off', function () {
 })->skip(fn () => !afsubElectronicKernel(), 'this aFina has no electronic delivery');
 
 it('declares nothing with an aFina that has no electronic delivery', function () {
-    ElectronicPlans::declare(afsubElectronicBoot(), aFinaSubscriptionsServiceProvider::NAME);
+    (new aFinaSubscriptionsServiceProvider(afsubElectronicBoot()))->boot();
 
     expect(class_exists(ElectronicReasons::class))->toBeFalse();
 })->skip(fn () => afsubElectronicKernel(), 'this aFina has electronic delivery');
