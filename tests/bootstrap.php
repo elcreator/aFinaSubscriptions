@@ -52,6 +52,11 @@ final class AfsubTestCore
         return self::$config[$key] ?? $default;
     }
 
+    public function getLocale(): string
+    {
+        return self::$config['locale'] ?? 'en';
+    }
+
     public function getLoginUserID(string $context = ''): int
     {
         return self::$loginUserId;

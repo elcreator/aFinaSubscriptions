@@ -12,6 +12,7 @@ final readonly class Plan
     /**
      * @param array<string, string> $priceRefs provider price per environment, used when aFina maps none
      * @param array<string, int> $allowances quantity per allowance kind, granted per paid period
+     * @param bool $electronic access delivered electronically; false for a plan of shipped goods or of a service done on site
      */
     public function __construct(
         public string $code,
@@ -24,6 +25,7 @@ final readonly class Plan
         public int $productId = 0,
         public array $priceRefs = [],
         public array $allowances = [],
+        public bool $electronic = true,
     ) {
     }
 
