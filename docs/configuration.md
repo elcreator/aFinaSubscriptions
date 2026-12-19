@@ -88,7 +88,7 @@ See [Commands and withdrawal](commands.md) and [Legal basis](legal-basis.md).
 | Key | Type, default | Meaning |
 | --- | --- | --- |
 | `orders.writer` | `auto`, `scommerce` or `records`, `auto` | `auto`: sCommerce when installed, else period records of this package. |
-| `orders.method_code` | string `[a-z][a-z0-9_]{0,31}`, `card` | aFina method code of the connection in sCommerce. |
+| `orders.method_code` | string `[a-z][a-z0-9_]{0,31}`, `card` | aFina method code of the connection in sCommerce. Add that method for the live connection (`afina:scommerce-payment-method`), or the orders name a method the shop does not have. |
 
 ### Mails
 

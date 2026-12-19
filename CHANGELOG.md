@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: the sCommerce order of a paid period stored its payment method without the `afina` prefix, so it matched no method of the shop: sCommerce 1.4.2 offered no *Refund* on the order page and later versions refuse its pay link. New orders store the key of the method (`afina_<connection>_<code>`), and a test order the one of the live connection of the same provider. Orders already stored are not changed; see `docs/states.md`. If an integration maps payment methods by this code, map the new key too.
 - Added: sCommerce orders of paid periods are delivered *Electronically* with the reason `subscription` on their line, and plan products bought through the cart are declared to aFina with the same reason. A plan of shipped goods or of a service done on site opts out with `electronic` = `false`. Earlier orders are not rewritten. Needs an aFina with electronic delivery (later than 0.1.80); an older one works as before. The order now also stores the site's language, as sCommerce's checkout does.
 - Added: the agent skill `afinasubscriptions` for the `subscriptions.*` MCP tools (`skills/`, MIT) and its Claude Code plugin manifest.
 - Fixed: the migration that adds the refund follow-up columns failed on a site with a table prefix (`no such table: afsub_subscriptions`), so `php artisan migrate` stopped there.

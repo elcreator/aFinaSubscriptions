@@ -4,6 +4,8 @@ namespace Elcreator\aFinaSubscriptions\SCommerce;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Commerce\ElectronicReason;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\SCommerce\ElectronicDelivery;
@@ -135,7 +137,7 @@ final class SCommercePeriodOrders implements PeriodOrders
             'user_id' => (int) $period->localUserId,
             'user_info' => ['id' => (int) $period->localUserId],
             'delivery_info' => [],
-            'payment_info' => ['method' => CheckoutPayments::identifier($connection->publicId(), $this->settings->methodCode)],
+            'payment_info' => ['method' => $this->methodKey($connection)],
             'products' => [$line],
             'cost' => $amount,
             'currency' => $period->currency,
@@ -175,6 +177,26 @@ final class SCommercePeriodOrders implements PeriodOrders
         }
 
         return new OrderRef(self::SOURCE, self::TYPE, (string) $order->getKey());
+    }
+
+    /**
+     * The checkout key of the aFina method: its name and identifier, as sCommerce stores and looks it up. aFina adds
+     * methods for live connections only, and a test order names the live one of the same provider.
+     */
+    private function methodKey(Connection $connection): string
+    {
+        $live = $connection->environment() === 'live' ? null : $this->settings->connectionFor('live');
+
+        if ($live !== null) {
+            try {
+                $named = $this->connections->get($live);
+                $connection = $named->provider() === $connection->provider() ? $named : $connection;
+            } catch (ConnectionException) {
+                // The configured live connection is gone: the order keeps its own.
+            }
+        }
+
+        return CheckoutPayments::NAME . CheckoutPayments::identifier($connection->publicId(), $this->settings->methodCode);
     }
 
     /** The order of a paid period matters more than its delivery method, so a failure never stops it. */
