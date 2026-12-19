@@ -11,4 +11,5 @@
 - re-applies allocations that the kernel only reserved, from the package's own periods, least recently tried first (the kernel's `held()` has no cursor, so unrelated held invoices could fill its page);
 - retries due `aFinaSubscriptions.ConsentRecorded` confirmations and counts those still undelivered (`unannounced`);
 - purges consent evidence past its retention;
+- deletes payer addresses no order can need any more ([Data subjects](privacy.md#how-long-the-payers-address-is-kept));
 - queues the dunning mails that fell due and sends due mails.

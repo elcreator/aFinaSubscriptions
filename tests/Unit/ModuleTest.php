@@ -349,3 +349,28 @@ it('lists the reasons marked for review on the module page and clears one for a 
         ->and($again->getStatusCode())->toBe(422)
         ->and(afsubGet(['tab' => 'reasons'])->getContent())->not->toContain('Jane agreed');
 });
+
+it('warns that subscriptions may be opened without an address until the rule is on', function () {
+    afsubAs(AFSUB_MEMBERSHIP_MANAGER);
+    $uuid = afsubActive();
+    DB::table('afsub_addresses')->delete();
+    $on = afsubGet([])->getContent();
+    $warning = 'Subscriptions may be opened without the payer';
+    DB::table('afina_order_address_rule')->update(['enforced_at' => null]);
+
+    expect($on)->not->toContain($warning)
+        ->and(afsubGet([])->getContent())->toContain('1 of the newest 1 lack one (country 1, street 1, city 1)')
+        ->and(afsubGet(['tab' => 'plans'])->getContent())->toContain('of the newest 1 lack one')
+        ->and(afsubGet(['member' => $uuid])->getContent())->not->toContain($warning);
+})->skip(!class_exists(Elcreator\aFina\Addresses\AddressRule::class), 'needs an aFina with the address rule');
+
+it('warns while the address rule is off also when no newest subscription lacks an address', function () {
+    afsubAs(AFSUB_MEMBERSHIP_MANAGER);
+    DB::table('afina_order_address_rule')->update(['enforced_at' => null]);
+    $empty = afsubGet([])->getContent();
+    afsubActive();
+
+    foreach ([$empty, afsubGet([])->getContent(), afsubGet(['tab' => 'plans'])->getContent(), afsubGet(['tab' => 'reasons'])->getContent()] as $page) {
+        expect($page)->toContain('Subscriptions may be opened without the payer')->not->toContain('of the newest');
+    }
+})->skip(!class_exists(Elcreator\aFina\Addresses\AddressRule::class), 'needs an aFina with the address rule');

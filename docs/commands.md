@@ -4,12 +4,40 @@ Use `Elcreator\aFinaSubscriptions\Subscriptions\Subscriptions` from the containe
 
 | Method | Does |
 |---|---|
-| `checkout($userId, $plan, $environment, WithdrawalConsent $consent, $successUrl, $cancelUrl, $intentKey)` | Opens the provider's checkout and returns `subscriptionId` and `redirectUrl`. The same intent key returns the same checkout while it is open. Once that checkout expired or the provider concluded it, the intent is spent: the same key passes the checks below again and, if allowed, opens a new checkout with a new provider key. A member has at most one open checkout per environment: another form for the same plan gets the same provider session, and one for another plan is refused with `checkout_open`. A checkout stays open until the provider links its subscription or it expires: at the later of `checkout.ttl_minutes` and the provider session's own expiry, when the provider reports one; a data-subject erasure may expire the session at the provider first (`docs/privacy.md`). A member whose earlier subscription ended here but can still be billed by the provider (provider status active, past_due or incomplete, and no cancel at a period end that has passed) is refused with `billing_active`, so the page can offer to pay the open invoice or update the payment method instead. `$userId` must be a valid `local_user_id` of the event contracts (`Events\UserId`: at most 10 digits), else `invalid_user`. |
+| `checkout($userId, $plan, $environment, WithdrawalConsent $consent, $successUrl, $cancelUrl, $intentKey, ?PostalAddress $address = null)` | Opens the provider's checkout and returns `subscriptionId` and `redirectUrl`. The same intent key returns the same checkout while it is open. Once that checkout expired or the provider concluded it, the intent is spent: the same key passes the checks below again and, if allowed, opens a new checkout with a new provider key. A member has at most one open checkout per environment: another form for the same plan gets the same provider session, and one for another plan is refused with `checkout_open`. A checkout stays open until the provider links its subscription or it expires: at the later of `checkout.ttl_minutes` and the provider session's own expiry, when the provider reports one; a data-subject erasure may expire the session at the provider first (`docs/privacy.md`). A member whose earlier subscription ended here but can still be billed by the provider (provider status active, past_due or incomplete, and no cancel at a period end that has passed) is refused with `billing_active`, so the page can offer to pay the open invoice or update the payment method instead. `$userId` must be a valid `local_user_id` of the event contracts (`Events\UserId`: at most 10 digits), else `invalid_user`. `$address` is the payer's address, see [below](#the-payers-address). |
 | `changePlan($subscriptionId, $plan, $actorId)` | **Upgrade** (a higher level, a longer interval, or a dearer plan): applied now, with the provider's proration. With `upgrade.grant_on = paid` (the default) the higher level is given only once the prorated invoice is settled. A provider that can (aFina `ChangesPriceWhenPaid`, e.g. Stripe `pending_if_incomplete`) is asked to move the price only once that invoice is paid: until then the old plan bills, the member's `pending_upgrade` shows the plan waiting, another upgrade is refused (`upgrade_pending`), and a failed top-up keeps the old plan without a grace window or dunning. `immediate` gives the level as soon as the provider reports the new price. **Downgrade**: scheduled at the provider for the period end; the lower level applies as soon as the provider reports it. Choosing the current plan drops a scheduled change. |
 | `cancel($subscriptionId, $atPeriodEnd, $actorId)`, `resume($subscriptionId, $actorId)` | Cancels, or takes back a cancellation at the period end. A subscription that ended here but can still be billed by the provider (the `billing_active` rule above) can be canceled now, or at its period end while the provider reports it active, so the member can stop that billing and start a new subscription. |
 | `forUser($environment, $userId)` | Lists the user's subscriptions, without any provider references. |
 
 A refusal throws `SubscriptionRefused`. Its `refusal` code is stable and safe to show, and `messageKey()` gives the matching `lang/en` message. Every mutation goes through the kernel's idempotent operation runner, keyed by subscription, revision and target, so a double click charges once.
+
+### The payer's address
+
+Every paid period becomes an order, and an order without the payer's address cannot be invoiced. So ask for the address on the subscribe page and pass it to `checkout()`. aFina's [address rule](https://github.com/elcreator/aFina/blob/main/docs/scommerce-adapter.md#the-address-every-order-needs) (an aFina that has `Addresses\AddressRule`) says what is complete: country, street, city and, where the country has them, the postal code.
+
+```php
+use Elcreator\aFina\Commerce\PostalAddress;
+
+try {
+    $result = $subscriptions->checkout($userId, 'silver-monthly', 'live', $consent, $successUrl, $cancelUrl, $intentKey, new PostalAddress(
+        line1: $form['street'],
+        city: $form['city'],
+        postcode: $form['zip'],
+        countryText: $form['country'],   // a code such as SK, or the name of one country
+    ));
+} catch (SubscriptionRefused $e) {
+    $message = __($e->messageKey());
+    $fields = array_map('__', $e->missingMessageKeys());   // ['street' => 'Enter your street and number.', ...]
+}
+```
+
+- **The rule is on** (a new aFina installation, or once you pressed **Require the address** in aFina's Reviews): `checkout()` without a complete address is refused with `address_required`. `$e->missing` names the fields (`country`, `street`, `city`, `postcode`), and nothing is stored or sent to the provider. This also goes for a repeated form of a checkout that is still open.
+- **The rule is off** (a site that ran before aFina had it): nothing is refused. The Subscriptions module shows a warning on every view except Member, and if any of the newest 20 subscriptions were opened without a complete address, how many; `subscriptions.health` has the same numbers in `payer_addresses`. Change the page, open a test subscription, then switch the rule on.
+- Renewals, plan changes, cancellations and refunds never ask for an address.
+- Kept are the country, region, city, street (`line1` and `line2` in one line) and postal code, not `name` or `company`. A later form of the same open checkout replaces the address, but not a complete one with an incomplete one.
+- With an older aFina the address is neither asked for nor kept.
+
+How the orders get it: [Billing periods](states.md#billing-periods).
 
 ### Withdrawal
 
