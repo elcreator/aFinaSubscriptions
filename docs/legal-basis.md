@@ -272,7 +272,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 - **Used in:**
   - `Consents`, which keeps only the opaque user id, the plan, the mode, the text version, the time, the period and the order;
   - `Consents::purge()`;
-  - `PayerAddresses`, which keeps only the address fields an order needs, and `PayerAddresses::purge()` (the 30 days for an unpaid checkout are a technical choice, not a legal term);
+  - `PayerAddresses`, which keeps only the address fields an order needs, and `PayerAddresses::purge()` (30 days after the checkout or the subscription is over: a technical choice, not a legal term);
   - config `withdrawal.retention_years`.
 
 ### LB-SK-ACCOUNTING-35-3-C: accounting documents for 10 years

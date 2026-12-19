@@ -28,7 +28,7 @@ use Psr\Log\LoggerInterface;
  * cancel that failed after access ended, reads back a
  * scheduled price change still shown after its time, settles periods that waited for their subscription, re-applies allocations
  * the kernel only reserved, hands due consent confirmations to listeners (counting those still undelivered) and purges
- * consent evidence and payer addresses past their retention. Each step is bounded and safe to repeat.
+ * consent evidence past its retention and payer addresses no order needs. Each step is bounded and safe to repeat.
  */
 final class Ticker
 {
@@ -69,7 +69,7 @@ final class Ticker
             'unannounced' => $this->unannounced(),
             // Consent evidence is kept for the limitation period after the subscription ended (LB-SK-CIVIL-101, LB-EU-GDPR-5-1-CE).
             'purged' => $this->consents->purge(Time::addYears($now, -$this->settings->retentionYears), $limit),
-            'addresses_purged' => $this->addresses?->purge(Time::addYears($now, -$this->settings->retentionYears), $limit) ?? 0,
+            'addresses_purged' => $this->addresses?->purge($now, $limit) ?? 0,
             'cancels_resumed' => $this->step('resume_cancels', fn () => $this->refunds?->resumeCancels($limit) ?? 0),
             'cancel_resumes_failed' => $this->cancelResumesFailed(),
             'refunds_failed' => $this->step('settle_failures', fn () => $this->refunds?->settleFailures() ?? 0),

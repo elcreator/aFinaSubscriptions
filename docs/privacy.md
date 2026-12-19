@@ -116,8 +116,8 @@ removed and the subscription's history gets a `reason_cleared` entry with the ma
 ## How long the payer's address is kept
 
 The address stays while the subscription may bring another order. The tick deletes it 30 days after the last form of a
-checkout that never became a subscription, and `withdrawal.retention_years` after the subscription ended; only the names
-of the fields it lacked stay. Its values are never written to the history, logs, events, `subscriptions.health` or the
+checkout that never became a subscription, and 30 days after a subscription ended that the provider does not bill any
+more; only the names of the fields it lacked stay. Its values are never written to the history, logs, events, `subscriptions.health` or the
 module.
 
 ## Timing

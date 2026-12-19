@@ -202,24 +202,43 @@ it('exports the address to its subject and erases it with the subscription', fun
         ->and(DB::table('afsub_addresses')->value('address'))->toContain('Nitra');
 })->skip($withoutRule, 'needs an aFina with the address rule');
 
-it('deletes the address of a checkout nobody paid and keeps the one of a billed subscription', function () {
+it('deletes the address once no order can need it, and keeps the one of a subscription that may still bill', function () {
     $paid = afsubOpen(afsubAddress())->subscriptionId;
     afsubPaid($paid);
     afsubOpen(afsubAddress(), 'form-2', 43);
-    $addresses = $this->app->make(PayerAddresses::class);
+    $ticker = $this->app->make(Ticker::class);
     $left = static fn (): array => DB::table('afsub_addresses')->whereNotNull('address')->pluck('subscription_id')->all();
 
     afsubAt('2027-01-05 09:59:00');
-    $early = $addresses->purge('2024-01-05T09:59:00.000Z');
+    $early = $ticker->run()['addresses_purged'];
     afsubAt('2027-01-05 10:01:00');
-    $due = $this->app->make(Ticker::class)->run()['addresses_purged'];
+    $due = $ticker->run()['addresses_purged'];
 
     expect([$early, $due, $left()])->toBe([0, 1, [(int) afsubRow($paid)->id]])
         // What it lacked stays known, so the warning does not count it as opened without one.
         ->and($this->app->make(Reads::class)->payerAddresses()['incomplete'])->toBe(0);
 
-    DB::table('afsub_subscriptions')->where('uuid', $paid)->update(['ended_at' => '2023-01-01T00:00:00.000Z']);
-    expect($addresses->purge('2024-01-05T09:59:00.000Z'))->toBe(1)->and($left())->toBe([]);
+    $addresses = $this->app->make(PayerAddresses::class);
+    $purge = static function (array $row, string $now) use ($addresses, $paid): int {
+        DB::table('afsub_subscriptions')->where('uuid', $paid)->update($row);
+
+        return $addresses->purge($now);
+    };
+    $ended = ['status' => 'ended', 'ended_at' => '2027-02-01T00:00:00.000Z'];
+    expect($purge($ended + ['provider_status' => 'past_due'], '2028-02-01T00:00:00.000Z'))->toBe(0)
+        ->and($purge($ended + ['provider_status' => 'canceled'], '2027-03-02T00:00:00.000Z'))->toBe(0)
+        ->and($purge($ended, '2027-03-04T00:00:00.000Z'))->toBe(1)
+        ->and($left())->toBe([]);
+})->skip($withoutRule, 'needs an aFina with the address rule');
+
+it('shows the address in no read, history entry or event', function () {
+    $uuid = afsubOpen(afsubAddress())->subscriptionId;
+    afsubPaid($uuid);
+    $reads = $this->app->make(Reads::class);
+    $seen = json_encode([$reads->health(), $reads->member($uuid), $reads->subscribers(), DB::table('afsub_history')->get(), DB::table('afina_events')->get(),
+        DB::table('afina_operations')->get(), afsubSubscriptions()->forUser('test', 42)], JSON_THROW_ON_ERROR);
+
+    expect($seen)->toContain($uuid)->not->toContain('Hlavna')->not->toContain('Bratislava')->not->toContain('811 01');
 })->skip($withoutRule, 'needs an aFina with the address rule');
 
 it('works as before with an aFina without the address rule', function () {
