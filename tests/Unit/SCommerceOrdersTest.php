@@ -28,7 +28,7 @@ it('writes one sCommerce order per paid period that the ledger can settle and re
             'amount_minor' => 690])
         ->and($order->identifier)->toBe(SCommercePeriodOrders::identifier(afsubConnectionFor()->id(), 'in_1'))
         ->and($order->reference)->toBe('SUB-00001')
-        ->and($order->payment_info)->toBe(['method' => '_' . afsubConnectionFor()->publicId() . '_card'])
+        ->and($order->payment_info)->toBe(['method' => 'afina_' . afsubConnectionFor('live')->publicId() . '_card'])
         ->and([(float) $order->cost, $order->currency, (int) $order->status, (int) $order->payment_status, (int) $order->user_id])->toBe([6.9, 'EUR', 1, 0, 42])
         ->and($order->products)->toHaveCount(1)
         ->and($order->products[0])->toMatchArray(['sku' => 'SUB-SILVER-MONTHLY', 'title' => 'Silver, monthly', 'quantity' => 1, 'price' => 6.9,

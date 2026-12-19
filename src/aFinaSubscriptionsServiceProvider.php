@@ -34,6 +34,7 @@ use Elcreator\aFinaSubscriptions\Plans\PriceRefs;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\Refunds\RefundEvents;
 use Elcreator\aFinaSubscriptions\Refunds\Revocations;
+use Elcreator\aFinaSubscriptions\SCommerce\ElectronicPlans;
 use Elcreator\aFinaSubscriptions\SCommerce\SCommercePeriodOrders;
 use Elcreator\aFinaSubscriptions\Security\Gate;
 use Elcreator\aFinaSubscriptions\Subscriptions\Checkouts;
@@ -210,6 +211,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             Schedules::everyMinute($this->app, TickCommand::NAME);
         }
 
+        ElectronicPlans::declare($this->app, self::NAME);
         self::listenForConsents($this->app);
         self::registerMcpTools($this->app);
     }
@@ -249,7 +251,8 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
 
         return match (true) {
             $writer === 'records' => new PeriodRecords(),
-            $scommerce && $writer !== 'records' => new SCommercePeriodOrders($app->make(ConnectionRepository::class), $app->make(Settings::class)),
+            $scommerce && $writer !== 'records' => new SCommercePeriodOrders($app->make(ConnectionRepository::class), $app->make(Settings::class),
+                $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null),
             $writer === 'scommerce' => new UnavailablePeriodOrders('scommerce'),
             default => new PeriodRecords(),
         };

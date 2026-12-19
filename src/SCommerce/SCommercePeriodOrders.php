@@ -3,8 +3,12 @@
 namespace Elcreator\aFinaSubscriptions\SCommerce;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Commerce\ElectronicReason;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\CurrencyTable;
+use Elcreator\aFina\SCommerce\ElectronicDelivery;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
 use Elcreator\aFinaSubscriptions\Events\Source;
 use Elcreator\aFinaSubscriptions\Orders\OrderRef;
@@ -12,6 +16,7 @@ use Elcreator\aFinaSubscriptions\Orders\PeriodOrder;
 use Elcreator\aFinaSubscriptions\Orders\PeriodOrders;
 use Elcreator\aFinaSubscriptions\Settings;
 use Elcreator\aFinaSubscriptions\Tax\TaxSplit;
+use Psr\Log\LoggerInterface;
 use Seiger\sCommerce\Models\sOrder;
 use Seiger\sCommerce\Services\OrderReferenceGenerator;
 use Seiger\sCommerce\Services\OrderTaxes;
@@ -32,7 +37,7 @@ final class SCommercePeriodOrders implements PeriodOrders
     /** Classes this writer needs; checked before it is chosen. */
     public const CLASSES = [sOrder::class, CheckoutPayments::class];
 
-    public function __construct(private ConnectionRepository $connections, private Settings $settings)
+    public function __construct(private ConnectionRepository $connections, private Settings $settings, private ?LoggerInterface $logger = null)
     {
     }
 
@@ -72,7 +77,7 @@ final class SCommercePeriodOrders implements PeriodOrders
 
         $line = [
             'product_id' => $period->plan->productId,
-            'line_key' => 'afsub:' . $period->plan->code,
+            'line_key' => ElectronicPlans::LINE_PREFIX . $period->plan->code,
             'sku' => $period->plan->sku,
             'title' => $period->plan->title,
             'quantity' => 1,
@@ -88,6 +93,12 @@ final class SCommercePeriodOrders implements PeriodOrders
             'billing_reason' => $period->billingReason,
         ];
         $totals = [];
+        // aFina before ElectronicDelivery: the order keeps its empty delivery, as before.
+        $electronic = $period->plan->electronic && class_exists(ElectronicDelivery::class);
+
+        if ($electronic) {
+            $line[ElectronicDelivery::LINE_KEY] = ElectronicReason::SUBSCRIPTION;
+        }
 
         if ($this->settings->taxRateBp !== null) {
             $split = TaxSplit::ofGross($period->amountMinor, $this->settings->taxRateBp);
@@ -126,10 +137,12 @@ final class SCommercePeriodOrders implements PeriodOrders
             'user_id' => (int) $period->localUserId,
             'user_info' => ['id' => (int) $period->localUserId],
             'delivery_info' => [],
-            'payment_info' => ['method' => CheckoutPayments::identifier($connection->publicId(), $this->settings->methodCode)],
+            'payment_info' => ['method' => $this->methodKey($connection)],
             'products' => [$line],
             'cost' => $amount,
             'currency' => $period->currency,
+            // As sCommerce's checkout does; the package does not know the buyer's language.
+            'lang' => evo()->getLocale() ?: 'base',
             'status' => sOrder::ORDER_STATUS_NEW,
             'payment_status' => sOrder::PAYMENT_STATUS_PENDING,
             'history' => [['status' => sOrder::ORDER_STATUS_NEW, 'timestamp' => Carbon::now()->toDateTimeString(), 'user_id' => 0]],
@@ -148,6 +161,10 @@ final class SCommercePeriodOrders implements PeriodOrders
             OrderTaxes::apply($order, Source::ID);
         }
 
+        if ($electronic) {
+            $this->markElectronic($order);
+        }
+
         $order->save();
 
         if (empty($order->reference) && class_exists(OrderReferenceGenerator::class)) {
@@ -160,5 +177,36 @@ final class SCommercePeriodOrders implements PeriodOrders
         }
 
         return new OrderRef(self::SOURCE, self::TYPE, (string) $order->getKey());
+    }
+
+    /**
+     * The checkout key of the aFina method: its name and identifier, as sCommerce stores and looks it up. aFina adds
+     * methods for live connections only, and a test order names the live one of the same provider.
+     */
+    private function methodKey(Connection $connection): string
+    {
+        $live = $connection->environment() === 'live' ? null : $this->settings->connectionFor('live');
+
+        if ($live !== null) {
+            try {
+                $named = $this->connections->get($live);
+                $connection = $named->provider() === $connection->provider() ? $named : $connection;
+            } catch (ConnectionException) {
+                // The configured live connection is gone: the order keeps its own.
+            }
+        }
+
+        return CheckoutPayments::NAME . CheckoutPayments::identifier($connection->publicId(), $this->settings->methodCode);
+    }
+
+    /** The order of a paid period matters more than its delivery method, so a failure never stops it. */
+    private function markElectronic(sOrder $order): void
+    {
+        try {
+            app(ElectronicDelivery::class)->applyTo($order);
+        } catch (\Throwable $e) {
+            $this->logger?->warning('aFinaSubscriptions could not mark a period order as delivered electronically.', [
+                'identifier' => $order->identifier, 'exception' => $e::class]);
+        }
     }
 }

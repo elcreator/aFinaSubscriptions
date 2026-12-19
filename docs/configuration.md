@@ -24,6 +24,14 @@ Each plan's provider price is looked up in two places, in this order:
 
 An incoming price is matched back to its plan the same way. If no plan has that price, or two plans do, nothing is granted: the subscription is flagged `unknown_price` for attention.
 
+Other keys of a plan:
+
+| Key | Type, default | Meaning |
+| --- | --- | --- |
+| `title` | string up to 191, the plan code | The name on the order line. |
+| `product_id` | int, `0` | The sCommerce product of the plan. With it or the `sku`, aFina knows the plan in a cart too. |
+| `electronic` | bool, `true` | The plan is access, delivered electronically. `false` for shipped goods or a service done on site: the package then names no delivery method and no reason. See [Billing periods](states.md#billing-periods). |
+
 An invalid plan config makes the consumer fail permanently with `CONFIG_INVALID`, listing every problem at once.
 
 ## Where options are set
@@ -80,7 +88,7 @@ See [Commands and withdrawal](commands.md) and [Legal basis](legal-basis.md).
 | Key | Type, default | Meaning |
 | --- | --- | --- |
 | `orders.writer` | `auto`, `scommerce` or `records`, `auto` | `auto`: sCommerce when installed, else period records of this package. |
-| `orders.method_code` | string `[a-z][a-z0-9_]{0,31}`, `card` | aFina method code of the connection in sCommerce. |
+| `orders.method_code` | string `[a-z][a-z0-9_]{0,31}`, `card` | aFina method code of the connection in sCommerce. Add that method for the live connection (`afina:scommerce-payment-method`), or the orders name a method the shop does not have. |
 
 ### Mails
 

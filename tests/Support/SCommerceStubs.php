@@ -66,6 +66,7 @@ namespace {
             $t->string('currency', 3);
             $t->unsignedSmallInteger('status');
             $t->unsignedSmallInteger('payment_status');
+            $t->string('lang', 10)->default('base');
             $t->timestamps();
         });
     }

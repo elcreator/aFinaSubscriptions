@@ -73,6 +73,7 @@ final class PlanCatalog
             $productId = $plan['product_id'] ?? 0;
             $refs = $plan['price_refs'] ?? [];
             $allowances = $plan['allowances'] ?? [];
+            $electronic = $plan['electronic'] ?? true;
 
             if (!is_string($level) || !in_array($level, $levels, true)) {
                 $problems["$at.level"] = 'must be one of the configured levels';
@@ -102,6 +103,10 @@ final class PlanCatalog
                 $problems["$at.product_id"] = 'must be a non-negative integer';
             }
 
+            if (!is_bool($electronic)) {
+                $problems["$at.electronic"] = 'must be true or false';
+            }
+
             if (!is_array($refs)) {
                 $problems["$at.price_refs"] = 'must map an environment to a provider price';
                 $refs = [];
@@ -125,7 +130,7 @@ final class PlanCatalog
             }
 
             if (count($problems) === $before) {
-                $built[$code] = new Plan($code, $level, $interval, $amount, $currency, trim($sku), trim($title), $productId, $refs, $allowances);
+                $built[$code] = new Plan($code, $level, $interval, $amount, $currency, trim($sku), trim($title), $productId, $refs, $allowances, $electronic);
             }
         }
 

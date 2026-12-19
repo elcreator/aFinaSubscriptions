@@ -23,6 +23,7 @@ return [
     //     'product_id' => 0,                // optional sCommerce product of that SKU
     //     'price_refs' => ['live' => 'price_...', 'test' => 'price_...'],  // used when no aFina mapping `plan_price` exists
     //     'allowances' => ['downloads' => 1],                              // granted per paid period (AllowanceGranted)
+    //     'electronic' => true,             // false: the plan is shipped goods or a service done on site
     // ],
     'plans' => [],
 
