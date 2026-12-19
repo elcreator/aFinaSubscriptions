@@ -2,7 +2,9 @@
 
 namespace Elcreator\aFinaSubscriptions;
 
+use Elcreator\aFina\Addresses\AddressRule;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFinaSubscriptions\Addresses\PayerAddresses;
 use Elcreator\aFinaSubscriptions\Admin\Reads;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Events\EventPublisher;
@@ -83,6 +85,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
         $this->app->singleton(Members::class);
         $this->app->singleton(Checkouts::class);
         $this->app->singleton(History::class);
+        $this->app->singleton(PayerAddresses::class, static fn ($app) => new PayerAddresses(static fn (): AddressRule => $app->make(AddressRule::class)));
 
         // Stored subscriptions stay subject to export and erasure even while the package is switched off.
         if ($this->app->bound('events')) {
@@ -125,6 +128,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             static fn () => $app->make(ConnectionRepository::class),
             $app->make(Members::class),
             $app->make(Checkouts::class),
+            $app->make(PayerAddresses::class),
         ));
         if (!$this->app->bound(Gate::class)) {
             $this->app->singleton(Gate::class, static fn () => new Gate());
@@ -165,6 +169,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             static fn () => $app->make(RefundQueries::class),
             static fn () => $app->make(Recipients::class),
             $app->make(Revocations::class),
+            $app->make(PayerAddresses::class),
         ));
         $this->app->singleton(Ticker::class, static fn ($app) => new Ticker(
             $app->make(StateApplier::class),
@@ -178,6 +183,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null,
             $app->make(Mails::class),
             $app->make(Refunds::class),
+            $app->make(PayerAddresses::class),
         ));
 
         // Consumers go in when the registry appears, in every process: before the worker reads the minimisation policy.

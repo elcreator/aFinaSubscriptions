@@ -4,6 +4,7 @@ namespace Elcreator\aFinaSubscriptions\Admin;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Finance\Refunds\RefundQueries;
+use Elcreator\aFinaSubscriptions\Addresses\PayerAddresses;
 use Elcreator\aFinaSubscriptions\History\History;
 use Elcreator\aFinaSubscriptions\Mail\Mails;
 use Elcreator\aFinaSubscriptions\Mail\Recipients;
@@ -50,6 +51,7 @@ final class Reads
         private \Closure $refunds,
         private \Closure $recipients,
         private ?Revocations $revocations = null,
+        private ?PayerAddresses $addresses = null,
     ) {
     }
 
@@ -218,7 +220,18 @@ final class Reads
                 ->whereNotNull('erasure_requested_at')->whereNull('erased_at')->when($environment !== null, static fn ($q) => $q->where('environment', $environment))
                 ->orderBy('erasure_requested_at')->orderBy('id')->limit(self::PAGE_SIZE)->get()->all()),
             'reason_reviews' => $this->reasonReviews(false, $environment, $reasonsPage),
+            'payer_addresses' => $this->payerAddresses($environment),
         ];
+    }
+
+    /**
+     * Whether aFina requires the payer's address, and how many of the newest subscriptions were opened without one.
+     *
+     * @return array{required: bool, newest: int, incomplete: int, missing: array<string, int>}|null null with an aFina without the rule
+     */
+    public function payerAddresses(?string $environment = null): ?array
+    {
+        return $this->addresses?->health($environment);
     }
 
     /**

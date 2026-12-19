@@ -9,7 +9,9 @@ use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\SCommerce\ElectronicDelivery;
+use Elcreator\aFina\SCommerce\OrderMapper;
 use Elcreator\aFina\SCommerce\Payments\CheckoutPayments;
+use Elcreator\aFinaSubscriptions\Addresses\PayerAddresses;
 use Elcreator\aFinaSubscriptions\Events\Source;
 use Elcreator\aFinaSubscriptions\Orders\OrderRef;
 use Elcreator\aFinaSubscriptions\Orders\PeriodOrder;
@@ -25,7 +27,8 @@ use Seiger\sCommerce\Services\OrderTaxes;
  * One sCommerce order per paid period, written through sCommerce's order model (aFina has no order-writing API):
  * one virtual line of the plan SKU with the period, the invoice amount and currency, the connection's environment
  * in `meta.integration` and the connection's aFina payment method, so aFina's ledger records the payment and the
- * order screen refunds that period alone. The payment status is left to that ledger.
+ * order screen refunds that period alone. The payment status is left to that ledger. The order is written also without a
+ * payer's address, because its money has arrived: aFina then asks a person for it.
  *
  * Loaded only behind the sCommerce capability check of the service provider. The order identifier is derived from
  * the connection and the invoice, so a repeat finds the order instead of writing a second one.
@@ -113,6 +116,7 @@ final class SCommercePeriodOrders implements PeriodOrders
                 'grand_total' => $amount, 'prices_include_tax' => true];
         }
 
+        $address = $this->payerAddress($period);
         $order = new sOrder();
 
         if ($period->environment !== 'live' && !$order->hasOptionalColumn('meta')) {
@@ -135,7 +139,7 @@ final class SCommercePeriodOrders implements PeriodOrders
         $order->forceFill([
             'identifier' => $identifier,
             'user_id' => (int) $period->localUserId,
-            'user_info' => ['id' => (int) $period->localUserId],
+            'user_info' => ['id' => (int) $period->localUserId] + ($address === null ? [] : ['address' => $address]),
             'delivery_info' => [],
             'payment_info' => ['method' => $this->methodKey($connection)],
             'products' => [$line],
@@ -177,6 +181,33 @@ final class SCommercePeriodOrders implements PeriodOrders
         }
 
         return new OrderRef(self::SOURCE, self::TYPE, (string) $order->getKey());
+    }
+
+    /**
+     * The address of the subscription's first order that has a complete one, because it may have been corrected or
+     * completed there, else the one given when the subscription was opened.
+     *
+     * @return array<string, string>|null
+     */
+    private function payerAddress(PeriodOrder $period): ?array
+    {
+        $ids = [];
+
+        foreach (PayerAddresses::supported() ? $period->earlierOrders : [] as $ref) {
+            if ($ref->source === self::SOURCE && $ref->type === self::TYPE) {
+                $ids[] = $ref->id;
+            }
+        }
+
+        foreach ($ids === [] ? [] : sOrder::query()->whereKey($ids)->orderBy('id')->get(['id', 'user_info']) as $order) {
+            $address = PayerAddresses::completeOf(OrderMapper::json($order->getAttribute('user_info'))['address'] ?? null);
+
+            if ($address !== null) {
+                return $address;
+            }
+        }
+
+        return $period->openingAddress;
     }
 
     /**

@@ -7,7 +7,8 @@ export and erasure.
 
 ## Who is found
 
-The package stores the Evolution CMS web user id (`local_user_id`), and no email and no provider customer id. A
+The package stores the Evolution CMS web user id (`local_user_id`) and, with an aFina that has the address rule, the
+payer's address given when a subscription was opened, but no email and no provider customer id. A
 subject is found only by the user id: `--user=42` or `--local=evo_user:42`. The match is exact, in both environments
 (`live` and `test`). A subject named only by an email or an external id is not found here.
 
@@ -16,7 +17,7 @@ subject is found only by the user id: `--user=42` or `--local=evo_user:42`. The 
 
 ## What is exported
 
-The rows of the subject per table: the subscriptions, the member row, the open checkout, the withdrawal consents,
+The rows of the subject per table: the subscriptions, the member row, the open checkout, the payer's address, the withdrawal consents,
 the paid periods, the grants, refunds, credit revocations, mails, history entries and failed renewal attempts of
 those subscriptions. An actor id other than the member's own (`member:<id>`), such as a manager's, is left out.
 
@@ -45,6 +46,7 @@ Any other subscription is left unchanged and listed for review (see below).
 | `afsub_members` | Deleted, unless a subscription of the user in that environment is left for review | Derived state (level, past due); an ended subscription gives no level |
 | `afsub_checkouts` | Deleted, with the same exception | Holds only the open checkout of the user |
 | `afsub_checkout_calls` | Deleted | Provider checkout calls not settled yet; once the provider linked the subscription they no longer matter |
+| `afsub_addresses` | Deleted | The payer's address given at the opening; it is only for the orders of coming periods |
 | `afsub_consents` | `local_user_id` becomes `erased`; a confirmation not sent yet is not sent | The withdrawal consent is evidence for the contract; without the user it names no one |
 | `afsub_mails` | Mails not sent yet are deleted; `data` and `error` of the others are cleared | Nothing is mailed after the erasure; an error text may hold a recipient |
 | `afsub_history`, `afsub_refunds`, `afsub_revocations` | An `actor_id` of `member:<id>` becomes `member:erased`; managers' actor ids and their reasons stay | Records of what the shop did; a manager's reason is written by staff and should not name the member |
@@ -56,7 +58,7 @@ Not covered by this package:
 - payments, events and deliveries in aFina, including the package's own events that carry `local_user_id`: aFina's
   erasure handles its own tables;
 - the sCommerce orders written for paid periods (`orders.writer = scommerce`), which carry the user id as the
-  order's buyer (`user_id`, `user_info.id`). They are the shop's records and this package does not change them.
+  order's buyer (`user_id`, `user_info.id`) and the payer's address (`user_info.address`). They are the shop's records and this package does not change them.
   With the `records` writer the period row of this package is the record, kept as in the table above.
 
 A refund of an erased subscription's payment is refused by the package's refund commands (`erased`);
@@ -110,6 +112,13 @@ row marked by an earlier erasure keeps its first time. The marked rows are liste
 The operator reads the text and, in the tab, clears it (`subscriptions_manage`): the reason is blanked, the mark is
 removed and the subscription's history gets a `reason_cleared` entry with the manager and the row. The record itself
 (amount, status, actor) stays.
+
+## How long the payer's address is kept
+
+The address stays while the subscription may bring another order. The tick deletes it 30 days after the last form of a
+checkout that never became a subscription, and `withdrawal.retention_years` after the subscription ended; only the names
+of the fields it lacked stay. Its values are never written to the history, logs, events, `subscriptions.health` or the
+module.
 
 ## Timing
 

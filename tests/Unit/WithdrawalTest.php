@@ -112,7 +112,7 @@ it('keeps the waiver of content mode: no window and nothing to work out', functi
         ->and(afsubWindow()->proRata($uuid, '2026-12-07T09:59:00.000Z'))->toBeNull()
         ->and(DB::table('afsub_consents')->value('mode'))->toBe('content')
         ->and(afsubRefusal(fn () => afsubSubscriptions()->checkout(43, 'gold-monthly', 'test', afsubConsent(false),
-            'https://site.example.test/ok', 'https://site.example.test/no', 'x')))->toBe('withdrawal_consent_required');
+            'https://site.example.test/ok', 'https://site.example.test/no', 'x', afsubAddress())))->toBe('withdrawal_consent_required');
 });
 
 it('hands the confirmation data to listeners once, when access starts', function () {
@@ -155,7 +155,7 @@ it('purges consent evidence only after the retention years have passed since the
     // A checkout never concluded, by another member.
     afsubAt('2027-01-06 10:01:00');
     $abandoned = afsubSubscriptions()->checkout(43, 'silver-monthly', 'test', afsubConsent(true, '2026-12', '2027-01-06T10:00:00.000Z'),
-        'https://site.example.test/ok', 'https://site.example.test/no', 'f')->subscriptionId;
+        'https://site.example.test/ok', 'https://site.example.test/no', 'f', afsubAddress())->subscriptionId;
 
     afsubAt('2030-01-06 09:58:00');
     $early = $ticker->run()['purged'];

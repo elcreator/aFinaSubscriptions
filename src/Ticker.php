@@ -9,6 +9,7 @@ use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Subscriptions\InvoiceAllocation;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
+use Elcreator\aFinaSubscriptions\Addresses\PayerAddresses;
 use Elcreator\aFinaSubscriptions\Mail\Mails;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
@@ -27,7 +28,7 @@ use Psr\Log\LoggerInterface;
  * cancel that failed after access ended, reads back a
  * scheduled price change still shown after its time, settles periods that waited for their subscription, re-applies allocations
  * the kernel only reserved, hands due consent confirmations to listeners (counting those still undelivered) and purges
- * consent evidence past its retention. Each step is bounded and safe to repeat.
+ * consent evidence and payer addresses past their retention. Each step is bounded and safe to repeat.
  */
 final class Ticker
 {
@@ -50,6 +51,7 @@ final class Ticker
         private ?LoggerInterface $logger = null,
         private ?Mails $mails = null,
         private ?Refunds $refunds = null,
+        private ?PayerAddresses $addresses = null,
     ) {
     }
 
@@ -67,6 +69,7 @@ final class Ticker
             'unannounced' => $this->unannounced(),
             // Consent evidence is kept for the limitation period after the subscription ended (LB-SK-CIVIL-101, LB-EU-GDPR-5-1-CE).
             'purged' => $this->consents->purge(Time::addYears($now, -$this->settings->retentionYears), $limit),
+            'addresses_purged' => $this->addresses?->purge(Time::addYears($now, -$this->settings->retentionYears), $limit) ?? 0,
             'cancels_resumed' => $this->step('resume_cancels', fn () => $this->refunds?->resumeCancels($limit) ?? 0),
             'cancel_resumes_failed' => $this->cancelResumesFailed(),
             'refunds_failed' => $this->step('settle_failures', fn () => $this->refunds?->settleFailures() ?? 0),

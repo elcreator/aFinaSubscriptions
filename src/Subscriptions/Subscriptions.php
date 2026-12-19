@@ -3,6 +3,7 @@
 namespace Elcreator\aFinaSubscriptions\Subscriptions;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Commerce\PostalAddress;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
@@ -11,6 +12,7 @@ use Elcreator\aFina\Finance\Data\ExecutionContext;
 use Elcreator\aFina\Finance\Data\OutcomeStatus;
 use Elcreator\aFina\Finance\Data\SubscriptionResult;
 use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
+use Elcreator\aFinaSubscriptions\Addresses\PayerAddresses;
 use Elcreator\aFinaSubscriptions\Events\UserId;
 use Elcreator\aFinaSubscriptions\Members\Members;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
@@ -51,6 +53,7 @@ final class Subscriptions
         private \Closure $connections,
         private Members $members,
         private Checkouts $checkouts,
+        private PayerAddresses $addresses,
     ) {
     }
 
@@ -59,10 +62,12 @@ final class Subscriptions
      * invoice paid, never on the customer's return.
      *
      * @param string $intentKey the form's key of this checkout intent (1 to 64 of A-Z a-z 0-9 . _ : -): a repeat returns the same page
+     * @param PostalAddress|null $address the payer's address for the orders of the periods; while aFina requires one
+     *        (Addresses\AddressRule), nothing is opened without a complete one (`address_required`)
      * @throws SubscriptionRefused
      */
     public function checkout(int $userId, string $planCode, string $environment, WithdrawalConsent $consent, string $successUrl, string $cancelUrl,
-        string $intentKey): CommandResult
+        string $intentKey, ?PostalAddress $address = null): CommandResult
     {
         $this->enabled();
 
@@ -83,11 +88,16 @@ final class Subscriptions
         $connectionId = $this->settings->connectionFor($environment) ?? throw new SubscriptionRefused('no_connection');
         $priceRef = $this->prices->priceOf($plan, $connectionId, $environment) ?? throw new SubscriptionRefused('unmapped_price');
         $this->checkConsent($consent);
+
+        if ($this->addresses->required() && ($missing = PayerAddresses::missing($address)) !== []) {
+            throw new SubscriptionRefused('address_required', missing: $missing);
+        }
+
         $user = (string) $userId;
 
         $now = $this->clock->now();
 
-        [$row, $callId] = DB::transaction(function () use ($user, $environment, $intentKey, $plan, $connectionId, $consent, $now): array {
+        [$row, $callId] = DB::transaction(function () use ($user, $environment, $intentKey, $plan, $connectionId, $consent, $now, $address): array {
             // The member, then the member's checkout: one open checkout per member and environment.
             $this->members->lock($environment, $user);
             $checkout = $this->checkouts->lock($environment, $user);
@@ -100,6 +110,8 @@ final class Subscriptions
                     if ($existing->plan_code !== $plan->code || $existing->connection_id !== $connectionId) {
                         throw new SubscriptionRefused('intent_conflict');
                     }
+
+                    $this->addresses->store((int) $existing->id, $address);
 
                     return [$existing, $this->checkouts->calling((int) $existing->id, $now)];
                 }
@@ -116,6 +128,8 @@ final class Subscriptions
                 if ($pending->plan_code !== $plan->code || $pending->connection_id !== $connectionId) {
                     throw new SubscriptionRefused('checkout_open');
                 }
+
+                $this->addresses->store((int) $pending->id, $address);
 
                 return [$pending, $this->checkouts->calling((int) $pending->id, $now)];
             }
@@ -145,6 +159,7 @@ final class Subscriptions
             ]);
             $row = $this->store->find($id);
             $this->consents->record($row, $consent, $this->settings->withdrawalDays, $this->settings->subscriptionMode);
+            $this->addresses->store($id, $address);
             $this->checkouts->start($checkout, $id, $plan->code, Time::addMinutes($now, $this->settings->checkoutTtlMinutes));
 
             return [$row, $this->checkouts->calling($id, $now)];

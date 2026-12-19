@@ -65,7 +65,7 @@ return [
         // LB-EU-CRD-9-1, LB-SK-CONSUMER-20-1
         'period_days' => 14,
         'text_version' => '1',
-        // Years consent evidence is kept after the subscription ended, then purged by afsub:tick: the general
+        // Years consent evidence and the payer's address are kept after the subscription ended, then purged by afsub:tick: the general
         // limitation period (LB-SK-CIVIL-101), minimal data (LB-EU-GDPR-5-1-CE). Accounting documents are the
         // shop's orders, kept by the shop (LB-SK-ACCOUNTING-35-3-C).
         'retention_years' => 3,

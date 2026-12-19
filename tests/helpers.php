@@ -1,6 +1,7 @@
 <?php
 
 use Carbon\Carbon;
+use Elcreator\aFina\Commerce\PostalAddress;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionChange;
 use Elcreator\aFina\Connections\ConnectionRepository;
@@ -264,11 +265,17 @@ function afsubConsent(bool $accepted = true, string $version = '2026-12', string
     return new WithdrawalConsent($accepted, $version, $at);
 }
 
+/** The payer's address given with a checkout; a fresh site requires one (aFina's address rule). */
+function afsubAddress(array $changes = []): PostalAddress
+{
+    return new PostalAddress(...($changes + ['line1' => 'Hlavna 1', 'city' => 'Bratislava', 'postcode' => '811 01', 'country' => 'SK']));
+}
+
 /** Starts a checkout for user 42 and returns the local subscription uuid (the provider's local_ref). */
 function afsubCheckout(string $plan = 'silver-monthly', int $user = 42, string $intent = 'form-1', string $environment = 'test'): string
 {
     return afsubSubscriptions()->checkout($user, $plan, $environment, afsubConsent(), 'https://site.example.test/thanks', 'https://site.example.test/plans',
-        $intent)->subscriptionId;
+        $intent, afsubAddress())->subscriptionId;
 }
 
 /** Checkout, provider state and paid first invoice, delivered: an active subscription of user 42. */

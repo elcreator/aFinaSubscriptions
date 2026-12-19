@@ -2,6 +2,7 @@
 
 namespace Elcreator\aFinaSubscriptions\Privacy;
 
+use Elcreator\aFinaSubscriptions\Addresses\PayerAddresses;
 use Elcreator\aFinaSubscriptions\Events\UserId;
 use Elcreator\aFinaSubscriptions\History\History;
 use Elcreator\aFinaSubscriptions\Mail\Mails;
@@ -37,7 +38,7 @@ final class SubjectData
     public const STAFF_TEXT = 'free_text_reason';
 
     /** Tables linked to a subscription by `subscription_id`. */
-    private const LINKED = [PeriodSettler::TABLE, PeriodSettler::GRANTS, Refunds::TABLE, Revocations::TABLE, Mails::TABLE, History::TABLE, Checkouts::CALLS];
+    private const LINKED = [PeriodSettler::TABLE, PeriodSettler::GRANTS, Refunds::TABLE, Revocations::TABLE, Mails::TABLE, History::TABLE, Checkouts::CALLS, PayerAddresses::TABLE];
 
     private const FAILURES = 'afsub_failures';
 
@@ -155,6 +156,7 @@ final class SubjectData
                 'announce_due_at' => null, 'announce_lease_until' => null, 'announce_error' => null, 'updated_at' => $now]);
             $count += DB::table(Mails::TABLE)->whereIn('subscription_id', $erasable)->where('status', Mails::PENDING)->delete();
             $count += DB::table(Checkouts::CALLS)->whereIn('subscription_id', $erasable)->delete();
+            $count += DB::table(PayerAddresses::TABLE)->whereIn('subscription_id', $erasable)->delete();
             $count += DB::table(Mails::TABLE)->whereIn('subscription_id', $erasable)
                 ->where(static fn ($q) => $q->whereNotNull('data')->orWhereNotNull('error'))->update(['data' => null, 'error' => null, 'updated_at' => $now]);
 

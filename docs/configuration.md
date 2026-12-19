@@ -79,7 +79,7 @@ See [Commands and withdrawal](commands.md) and [Legal basis](legal-basis.md).
 | `withdrawal.subscription_mode` | `service` or `content`, `service` | `service`: pro-rata refund within the period. `content`: the box waives the right once access starts. |
 | `withdrawal.period_days` | int 0-365, `14` | Days of the withdrawal period. |
 | `withdrawal.text_version` | string up to 32, `'1'` | Version of the checkout text. A checkout with another version is refused. |
-| `withdrawal.retention_years` | int 1-10, `3` | Years consent evidence is kept after the subscription ended. |
+| `withdrawal.retention_years` | int 1-10, `3` | Years consent evidence and the payer's address are kept after the subscription ended. |
 | `tax.rate_bp` | int or null, `null` | Tax rate of the period orders in basis points (2300 = 23 %). Plan prices include it. |
 | `tax.code` | string up to 32 or null, `null` | Tax code of the period orders. |
 

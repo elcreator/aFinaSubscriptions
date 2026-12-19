@@ -7,6 +7,8 @@ The module **Subscriptions** (under Modules) has four views:
 - **Reasons to review:** staff free-text reasons that a data subject erasure marked for review, with the reason text and a button that clears it (needs `subscriptions_manage`; see [Data subjects](privacy.md)).
 - **Member:** one subscription: its state, the withdrawal window, its paid periods with their orders and refunds (aFina's and the provider's own), the credits decisions after refunds, the mails sent, and the history: checkout, paid periods, status and plan changes, failed attempts, refunds and the end of access.
 
+Plans and Subscribers show a warning while subscriptions may be opened without the payer's address ([The payer's address](commands.md#the-payers-address)).
+
 ### Permissions
 
 | key | gives |

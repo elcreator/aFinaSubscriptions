@@ -19,7 +19,7 @@ it('stores the withdrawal waiver with the checkout and links it to the order of 
 
 it('refuses a checkout without the waiver, with an old text, or with a consent time that is not plausible', function () {
     $checkout = fn ($consent) => afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', $consent, 'https://site.example.test/ok',
-        'https://site.example.test/no', 'form-1');
+        'https://site.example.test/no', 'form-1', afsubAddress());
 
     expect(afsubRefusal(fn () => $checkout(afsubConsent(false))))->toBe('withdrawal_consent_required')
         ->and(afsubRefusal(fn () => $checkout(afsubConsent(true, '2026-11'))))->toBe('withdrawal_text_outdated')
@@ -32,14 +32,14 @@ it('refuses a checkout without the waiver, with an old text, or with a consent t
 
 it('takes the withdrawal period and text version from config', function () {
     $this->app = afsubBoot(['withdrawal' => ['period_days' => 30, 'text_version' => 'v7']]);
-    afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(true, 'v7'), 'https://site.example.test/ok', 'https://site.example.test/no', 'f');
+    afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(true, 'v7'), 'https://site.example.test/ok', 'https://site.example.test/no', 'f', afsubAddress());
 
     expect(DB::table('afsub_consents')->value('period_days'))->toBe(30);
 });
 
 it('returns the same checkout for the same form intent and refuses another plan on it', function () {
-    $first = afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(), 'https://site.example.test/ok', 'https://site.example.test/no', 'form-1');
-    $again = afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(), 'https://site.example.test/ok', 'https://site.example.test/no', 'form-1');
+    $first = afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(), 'https://site.example.test/ok', 'https://site.example.test/no', 'form-1', afsubAddress());
+    $again = afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(), 'https://site.example.test/ok', 'https://site.example.test/no', 'form-1', afsubAddress());
 
     expect($first->subscriptionId)->toBe($again->subscriptionId)
         ->and($first->redirectUrl)->toBe($again->redirectUrl)
@@ -149,8 +149,8 @@ it('has an English message for every refusal code the commands use', function ()
 });
 
 it('opens one provider session for two forms of the same member, and refuses another plan while it is open', function () {
-    $first = afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(), 'https://site.example.test/ok', 'https://site.example.test/no', 'tab-1');
-    $second = afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(), 'https://site.example.test/ok', 'https://site.example.test/no', 'tab-2');
+    $first = afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(), 'https://site.example.test/ok', 'https://site.example.test/no', 'tab-1', afsubAddress());
+    $second = afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(), 'https://site.example.test/ok', 'https://site.example.test/no', 'tab-2', afsubAddress());
 
     expect($second->subscriptionId)->toBe($first->subscriptionId)
         ->and($second->redirectUrl)->toBe($first->redirectUrl)
@@ -166,10 +166,10 @@ it('lets a new checkout start once the open one expired, and none after the prov
     afsubAt('2026-12-07 09:57:00');
 
     $before = afsubRefusal(fn () => afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', '2026-12-07T09:56:00.000Z'),
-        'https://site.example.test/ok', 'https://site.example.test/no', 'tab-2'));
+        'https://site.example.test/ok', 'https://site.example.test/no', 'tab-2', afsubAddress()));
     afsubAt('2026-12-07 10:00:00');
     $after = afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', '2026-12-07T09:59:00.000Z'),
-        'https://site.example.test/ok', 'https://site.example.test/no', 'tab-3')->subscriptionId;
+        'https://site.example.test/ok', 'https://site.example.test/no', 'tab-3', afsubAddress())->subscriptionId;
     afsubWebhook('evt_sub_1', 'subscription.updated', afsubState($after, ['price' => 'price_gold_m', 'occurred_at' => '2026-12-07T09:59:30.000Z']));
     afsubDeliver();
 
@@ -179,14 +179,14 @@ it('lets a new checkout start once the open one expired, and none after the prov
         ->and(array_column(afsubMock()->subscriptionCalls, 'method'))->toBe(['checkout', 'checkout'])
         ->and(DB::table('afsub_checkouts')->value('subscription_id'))->toBeNull()
         ->and(afsubRefusal(fn () => afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', '2026-12-07T09:59:00.000Z'),
-            'https://site.example.test/ok', 'https://site.example.test/no', 'tab-4')))->toBe('already_subscribed');
+            'https://site.example.test/ok', 'https://site.example.test/no', 'tab-4', afsubAddress())))->toBe('already_subscribed');
 });
 
 it('opens a new checkout with a new provider key when the checkout of the same intent expired', function () {
     $first = afsubCheckout('silver-monthly', 42, 'form-1');
     afsubAt('2026-12-07 10:00:00');
     $retry = fn () => afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(true, '2026-12', '2026-12-07T09:59:00.000Z'),
-        'https://site.example.test/ok', 'https://site.example.test/no', 'form-1');
+        'https://site.example.test/ok', 'https://site.example.test/no', 'form-1', afsubAddress());
     $again = $retry();
     $twice = $retry();
     $keys = array_map(static fn ($c) => $c['request']['idempotency_key'], afsubMock()->subscriptionCalls);
@@ -214,7 +214,7 @@ it('never reuses the intent of a concluded subscription: refused while it gives 
     afsubAt('2027-01-06 10:00:00');
     $this->app->make(Elcreator\aFinaSubscriptions\Ticker::class)->run();
     $new = afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', '2027-01-06T09:59:00.000Z'),
-        'https://site.example.test/ok', 'https://site.example.test/no', 'form-1')->subscriptionId;
+        'https://site.example.test/ok', 'https://site.example.test/no', 'form-1', afsubAddress())->subscriptionId;
 
     expect($refused)->toBe('already_subscribed')
         ->and($callsAfter)->toBe($calls)
@@ -232,7 +232,7 @@ it('keeps a checkout open until the provider session expires when that is later 
     $checkouts->extendTo((int) afsubRow($first)->id, '2026-12-06T12:00:00.000Z');
     $expires = DB::table('afsub_checkouts')->value('expires_at');
     $other = static fn (string $at) => afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', $at),
-        'https://site.example.test/ok', 'https://site.example.test/no', 'tab-2');
+        'https://site.example.test/ok', 'https://site.example.test/no', 'tab-2', afsubAddress());
 
     afsubAt('2026-12-07 10:00:00');
     $afterTtl = afsubRefusal(fn () => $other('2026-12-07T09:59:00.000Z'));
@@ -261,7 +261,7 @@ it('refuses a new checkout while the provider can still bill a subscription that
     afsubAt('2027-01-13 10:00:00');
     $this->app->make(Elcreator\aFinaSubscriptions\Ticker::class)->run();
     $checkout = static fn (string $intent, string $at) => afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', $at),
-        'https://site.example.test/ok', 'https://site.example.test/no', $intent);
+        'https://site.example.test/ok', 'https://site.example.test/no', $intent, afsubAddress());
     $calls = count(afsubMock()->subscriptionCalls);
 
     $pastDue = afsubRefusal(fn () => $checkout('again-1', '2027-01-13T09:59:00.000Z'));
@@ -294,7 +294,7 @@ it('lets the member cancel a subscription that ended here while the provider sti
     $this->app->make(Elcreator\aFinaSubscriptions\Ticker::class)->run();
     $ended = afsubRow($uuid);
     $checkout = static fn (string $intent) => afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', '2027-01-13T09:59:00.000Z'),
-        'https://site.example.test/ok', 'https://site.example.test/no', $intent);
+        'https://site.example.test/ok', 'https://site.example.test/no', $intent, afsubAddress());
     $before = afsubRefusal(fn () => $checkout('again-1'));
     // Past due at the provider: nothing to stop at a period end.
     $atPeriodEnd = afsubRefusal(fn () => afsubSubscriptions()->cancel($uuid, true, 'u'));
@@ -335,5 +335,5 @@ it('lets the member stop at the period end a subscription that ended here while 
         ->and(afsubRow($uuid))->toMatchObject(['status' => 'ended', 'provider_status' => 'active', 'cancel_at_period_end' => 1])
         ->and(afsubRefusal(fn () => afsubSubscriptions()->cancel($uuid, true, 'u')))->toBe('already_canceled')
         ->and(afsubRefusal(fn () => afsubSubscriptions()->checkout(42, 'gold-monthly', 'test', afsubConsent(true, '2026-12', '2027-01-13T09:59:00.000Z'),
-            'https://site.example.test/ok', 'https://site.example.test/no', 'again-1')))->toBe('billing_active');
+            'https://site.example.test/ok', 'https://site.example.test/no', 'again-1', afsubAddress())))->toBe('billing_active');
 });

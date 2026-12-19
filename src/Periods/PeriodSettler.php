@@ -7,6 +7,7 @@ use Elcreator\aFina\Events\EventPublisher;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Finance\Subscriptions\AllocationConflictException;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
+use Elcreator\aFinaSubscriptions\Addresses\PayerAddresses;
 use Elcreator\aFinaSubscriptions\Events\AllowanceContract;
 use Elcreator\aFinaSubscriptions\Orders\OrderRef;
 use Elcreator\aFinaSubscriptions\Orders\PeriodOrder;
@@ -55,6 +56,7 @@ final class PeriodSettler
         private EventPublisher $publisher,
         private Settings $settings,
         private Clock $clock,
+        private PayerAddresses $addresses,
     ) {
     }
 
@@ -326,6 +328,10 @@ final class PeriodSettler
             (string) $period->currency,
             $consent === null ? null : ['mode' => $consent['mode'], 'accepted_at' => $consent['accepted_at'], 'text_version' => $consent['text_version'],
                 'period_days' => $consent['period_days']],
+            $this->addresses->given((int) $subscription->id),
+            DB::table(self::TABLE)->where('subscription_id', $subscription->id)->where('status', self::ALLOCATED)->orderBy('id')
+                ->get(['order_source', 'order_type', 'order_id'])
+                ->map(static fn (object $row): OrderRef => new OrderRef((string) $row->order_source, (string) $row->order_type, (string) $row->order_id))->all(),
         );
     }
 

@@ -183,6 +183,7 @@ final class ModuleController
             'filters' => $filters,
             'statuses' => Status::ALL,
             'data' => $data,
+            'addresses' => $member === '' ? $reads->payerAddresses() : null,
             'canRefund' => $gate->canRefund(),
             'canManage' => $gate->can(Permissions::MANAGE),
             'notice' => $failure === null ? $notice : null,
