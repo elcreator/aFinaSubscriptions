@@ -115,10 +115,22 @@ removed and the subscription's history gets a `reason_cleared` entry with the ma
 
 ## How long the payer's address is kept
 
-The address stays while the subscription may bring another order. The tick deletes it 30 days after the last form of a
-checkout that never became a subscription, and 30 days after a subscription ended that the provider does not bill any
-more; only the names of the fields it lacked stay. Its values are never written to the history, logs, events, `subscriptions.health` or the
-module.
+The address stays while the subscription may bring another order. The tick deletes it:
+
+- **30 days after a checkout that never became a subscription is over:** after its last form and after the provider
+  session expired, whichever is later, once every provider call of it is settled;
+- **30 days after a subscription is over:** it ended here, the provider canceled it, and no failed invoice is left
+  unpaid. The days count from the last of its end, the provider's last state and the last payment;
+- **400 days without news where a payment may still come:** the answer to a checkout call was lost or named no expiry,
+  or the subscription ended here (or never got its first payment) while the provider has not canceled it, or canceled
+  it with a failed invoice that can still be paid. 400 days leave room for a yearly renewal and its retries. This is the
+  upper limit, so no address is kept for ever.
+
+A payment that comes after that is still recorded. Its order takes the address from an earlier order of the
+subscription, else aFina asks a person for it. Both terms are technical choices, not legal ones.
+
+Only the names of the fields it lacked stay. The values are never written to the history, logs, events,
+`subscriptions.health` or the module.
 
 ## Timing
 

@@ -6,12 +6,14 @@ use Elcreator\aFina\Addresses\AddressRule;
 use Elcreator\aFina\Commerce\PostalAddress;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\SCommerce\OrderMapper;
+use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFina\Privacy\SharedSubject;
 use Elcreator\aFinaSubscriptions\Addresses\PayerAddresses;
 use Elcreator\aFinaSubscriptions\Admin\Reads;
 use Elcreator\aFinaSubscriptions\Orders\PeriodOrders;
 use Elcreator\aFinaSubscriptions\SCommerce\SCommercePeriodOrders;
 use Elcreator\aFinaSubscriptions\Settings;
+use Elcreator\aFinaSubscriptions\Subscriptions\Checkouts;
 use Elcreator\aFinaSubscriptions\Subscriptions\CommandResult;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionRefused;
 use Elcreator\aFinaSubscriptions\Ticker;
@@ -209,9 +211,9 @@ it('deletes the address once no order can need it, and keeps the one of a subscr
     $ticker = $this->app->make(Ticker::class);
     $left = static fn (): array => DB::table('afsub_addresses')->whereNotNull('address')->pluck('subscription_id')->all();
 
-    afsubAt('2027-01-05 09:59:00');
+    afsubAt('2027-01-06 09:59:00'); // The provider session expired on 2026-12-07.
     $early = $ticker->run()['addresses_purged'];
-    afsubAt('2027-01-05 10:01:00');
+    afsubAt('2027-01-06 10:01:00');
     $due = $ticker->run()['addresses_purged'];
 
     expect([$early, $due, $left()])->toBe([0, 1, [(int) afsubRow($paid)->id]])
@@ -229,6 +231,66 @@ it('deletes the address once no order can need it, and keeps the one of a subscr
         ->and($purge($ended + ['provider_status' => 'canceled'], '2027-03-02T00:00:00.000Z'))->toBe(0)
         ->and($purge($ended, '2027-03-04T00:00:00.000Z'))->toBe(1)
         ->and($left())->toBe([]);
+})->skip($withoutRule, 'needs an aFina with the address rule');
+
+it('keeps the address while the provider session is open, so a payment made late still has it on its order', function () {
+    $uuid = afsubOpen(afsubAddress())->subscriptionId;
+    $this->app->make(Checkouts::class)->extendTo((int) afsubRow($uuid)->id, '2027-01-20T10:00:00.000Z');
+    $addresses = $this->app->make(PayerAddresses::class);
+
+    expect($addresses->purge('2027-01-10T10:00:00.000Z'))->toBe(0)
+        // A payment made just before the expiry may be reported after it.
+        ->and($addresses->purge('2027-02-19T09:59:00.000Z'))->toBe(0);
+
+    afsubPaid($uuid);
+    expect(afsubOrderAddresses()[0]['city'] ?? null)->toBe('Bratislava');
+})->skip($withoutRule, 'needs an aFina with the address rule');
+
+it('deletes the address 30 days after the provider session expired', function () {
+    $uuid = afsubOpen(afsubAddress())->subscriptionId;
+    $this->app->make(Checkouts::class)->extendTo((int) afsubRow($uuid)->id, '2027-01-20T10:00:00.000Z');
+
+    expect($this->app->make(PayerAddresses::class)->purge('2027-02-19T10:01:00.000Z'))->toBe(1);
+})->skip($withoutRule, 'needs an aFina with the address rule');
+
+it('keeps the address of a checkout call that is not settled, at most 400 days', function () {
+    $this->app->instance(RecurringPayments::class, new class {
+        public function checkout(): never
+        {
+            throw new RuntimeException('Connection reset.');
+        }
+    });
+    afsubCaught(fn () => afsubOpen(afsubAddress()));
+    $addresses = $this->app->make(PayerAddresses::class);
+
+    expect($addresses->purge('2027-03-01T00:00:00.000Z'))->toBe(0)
+        ->and($addresses->purge('2028-01-10T09:59:00.000Z'))->toBe(0)
+        ->and($addresses->purge('2028-01-10T10:01:00.000Z'))->toBe(1);
+})->skip($withoutRule, 'needs an aFina with the address rule');
+
+it('keeps the address of an ended subscription while a last payment may come', function (array $row, string $kept, string $deleted) {
+    $uuid = afsubOpen(afsubAddress())->subscriptionId;
+    afsubPaid($uuid);
+    DB::table('afsub_subscriptions')->where('uuid', $uuid)->update($row + ['status' => 'ended', 'provider_status' => 'canceled', 'ended_at' => '2027-02-01T00:00:00.000Z']);
+    $addresses = $this->app->make(PayerAddresses::class);
+
+    expect([$addresses->purge($kept), $addresses->purge($deleted)])->toBe([0, 1]);
+})->with([
+    'the provider canceled it long after access ended here' => [['observed_at' => '2027-05-01T00:00:00.000Z'], '2027-05-30T00:00:00.000Z', '2027-06-01T00:00:00.000Z'],
+    'it was paid once more after it ended' => [['last_paid_at' => '2027-05-01T00:00:00.000Z'], '2027-05-30T00:00:00.000Z', '2027-06-01T00:00:00.000Z'],
+    'it was canceled with a failed invoice' => [['failing_since' => '2027-01-25T00:00:00.000Z'], '2028-03-06T00:00:00.000Z', '2028-03-09T00:00:00.000Z'],
+    'it was canceled past due' => [['past_due_since' => '2027-01-25T00:00:00.000Z'], '2028-03-06T00:00:00.000Z', '2028-03-09T00:00:00.000Z'],
+    'it was past due, then paid, then canceled' => [['past_due_since' => '2027-01-25T00:00:00.000Z', 'last_paid_at' => '2027-01-26T00:00:00.000Z'], '2027-03-02T00:00:00.000Z', '2027-03-04T00:00:00.000Z'],
+    'the provider still bills it' => [['provider_status' => 'active'], '2028-03-06T00:00:00.000Z', '2028-03-09T00:00:00.000Z'],
+    'the provider has not told its state' => [['provider_status' => null, 'observed_at' => null], '2028-03-06T00:00:00.000Z', '2028-03-09T00:00:00.000Z'],
+    'its first payment never came' => [['status' => 'incomplete', 'provider_status' => 'incomplete', 'ended_at' => null], '2028-01-09T00:00:00.000Z', '2028-01-11T00:00:00.000Z'],
+])->skip($withoutRule, 'needs an aFina with the address rule');
+
+it('never deletes the address of a subscription that gives access', function () {
+    $uuid = afsubOpen(afsubAddress())->subscriptionId;
+    afsubPaid($uuid);
+
+    expect($this->app->make(PayerAddresses::class)->purge('2030-01-01T00:00:00.000Z'))->toBe(0);
 })->skip($withoutRule, 'needs an aFina with the address rule');
 
 it('shows the address in no read, history entry or event', function () {

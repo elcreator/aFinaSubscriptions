@@ -7,7 +7,9 @@ use Elcreator\aFina\Addresses\AddressCheck;
 use Elcreator\aFina\Addresses\AddressRule;
 use Elcreator\aFina\Addresses\Countries;
 use Elcreator\aFina\Commerce\PostalAddress;
+use Elcreator\aFina\Events\Subscriptions\SubscriptionContract;
 use Elcreator\aFinaSubscriptions\State\Status;
+use Elcreator\aFinaSubscriptions\Subscriptions\Checkouts;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Time;
 use Illuminate\Support\Facades\DB;
@@ -24,8 +26,11 @@ final class PayerAddresses
 {
     public const TABLE = 'afsub_addresses';
 
-    /** Days an address is kept after its checkout or subscription is over: longer than a late notification takes. */
+    /** Days an address is kept after its checkout or subscription is known to be over: longer than a late notification takes. */
     public const KEEP_DAYS = 30;
+
+    /** Days without news after which it goes although a payment may still come: a yearly renewal and its retries fit in. */
+    public const MAX_DAYS = 400;
 
     /** The newest subscriptions health() looks at. */
     private const SAMPLE = 20;
@@ -115,18 +120,39 @@ final class PayerAddresses
     }
 
     /**
-     * Deletes addresses no order can need any more, KEEP_DAYS after the checkout was last opened without a subscription
-     * following, or after the subscription ended. One the provider still bills keeps its address.
+     * Deletes addresses no order can need any more. KEEP_DAYS after the last form and the expiry of a checkout whose
+     * provider calls are all settled, or after the last news of a subscription that ended, is canceled at the provider
+     * and has no failed invoice left. Where a payment may still come (a call not settled, a subscription the provider
+     * did not cancel or canceled with an invoice unpaid), MAX_DAYS, so no address is kept for ever.
      */
     public function purge(string $now, int $limit = 100): int
     {
         $before = Time::addDays($now, -self::KEEP_DAYS);
+        $oldest = Time::addDays($now, -self::MAX_DAYS);
+        // The provider may end the subscription long after access ended here: ended_at alone is too early.
+        $quiet = static function ($q, string $since): void {
+            foreach (['s.ended_at', 's.observed_at', 's.last_paid_at'] as $column) {
+                $q->where(static fn ($c) => $c->whereNull($column)->orWhere($column, '<', $since));
+            }
+        };
         $ids = DB::table(self::TABLE . ' as a')->join(SubscriptionStore::TABLE . ' as s', 's.id', '=', 'a.subscription_id')->whereNotNull('a.address')
-            ->where(static function ($q) use ($before) {
-                $q->where(static fn ($e) => $e->where('s.status', Status::ENDED)->whereNotNull('s.ended_at')->where('s.ended_at', '<', $before)
-                    ->where(static fn ($p) => $p->whereNull('s.provider_status')->orWhere('s.provider_status', 'canceled')))
-                    ->orWhere(static fn ($n) => $n->whereNull('s.subscription_ref')->where('s.paid_periods', 0)
-                        ->where('a.updated_at', '<', Carbon::parse($before)));
+            ->where('a.updated_at', '<', Carbon::parse($before))
+            ->where(static function ($q) use ($before, $oldest, $quiet) {
+                $q->where(static function ($over) use ($before, $quiet) {
+                    $over->where('s.status', Status::ENDED)->where('s.provider_status', SubscriptionContract::CANCELED)->whereNull('s.failing_since')
+                        // Past due without a reported failure, and not paid since.
+                        ->where(static fn ($p) => $p->whereNull('s.past_due_since')->orWhereColumn('s.last_paid_at', '>=', 's.past_due_since'));
+                    $quiet($over, $before);
+                })->orWhere(static function ($unsure) use ($oldest, $quiet) {
+                    $unsure->whereNotNull('s.subscription_ref')->whereIn('s.status', [Status::ENDED, Status::INCOMPLETE])
+                        ->where('a.updated_at', '<', Carbon::parse($oldest));
+                    $quiet($unsure, $oldest);
+                })->orWhere(static function ($unlinked) use ($before, $oldest) {
+                    $unlinked->whereNull('s.subscription_ref')->where('s.paid_periods', 0)
+                        ->whereNotExists(static fn ($c) => $c->from(Checkouts::TABLE . ' as c')->whereColumn('c.subscription_id', 's.id')->where('c.expires_at', '>=', $before))
+                        ->where(static fn ($c) => $c->where('a.updated_at', '<', Carbon::parse($oldest))
+                            ->orWhereNotExists(static fn ($u) => $u->from(Checkouts::CALLS . ' as u')->whereColumn('u.subscription_id', 's.id')));
+                });
             })->orderBy('a.id')->limit($limit)->pluck('a.id');
 
         return $ids->isEmpty() ? 0 : DB::table(self::TABLE)->whereIn('id', $ids->all())->update(['address' => null]);
