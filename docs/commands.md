@@ -32,7 +32,7 @@ try {
 ```
 
 - **The rule is on** (a new aFina installation, or once you pressed **Require the address** in aFina's Reviews): `checkout()` without a complete address is refused with `address_required`. `$e->missing` names the fields (`country`, `street`, `city`, `postcode`), and nothing is stored or sent to the provider. This also goes for a repeated form of a checkout that is still open.
-- **The rule is off** (a site that ran before aFina had it): nothing is refused. The Subscriptions module shows a warning on Plans and Subscribers with how many of the newest 20 subscriptions were opened without a complete address, and `subscriptions.health` has the same numbers in `payer_addresses`. Change the page, open a test subscription, then switch the rule on.
+- **The rule is off** (a site that ran before aFina had it): nothing is refused. The Subscriptions module shows a warning on every view except Member, and if any of the newest 20 subscriptions were opened without a complete address, how many; `subscriptions.health` has the same numbers in `payer_addresses`. Change the page, open a test subscription, then switch the rule on.
 - Renewals, plan changes, cancellations and refunds never ask for an address.
 - Kept are the country, region, city, street (`line1` and `line2` in one line) and postal code, not `name` or `company`. A later form of the same open checkout replaces the address, but not a complete one with an incomplete one.
 - With an older aFina the address is neither asked for nor kept.

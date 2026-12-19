@@ -50,9 +50,10 @@
         <div class="as-alert as-error" role="alert">{{ $ui->failure($failure) }}</div>
     @endif
 
-    @if($addresses && !$addresses['required'] && $addresses['incomplete'] > 0)
-        <div class="as-alert as-error" role="status">{{ $ui->t('ui_address_warning', ['incomplete' => $addresses['incomplete'], 'newest' => $addresses['newest'],
-            'missing' => implode(', ', array_map(static fn ($field) => $ui->t('address_field_' . $field) . ' ' . $addresses['missing'][$field], array_keys($addresses['missing'])))]) }}</div>
+    @if($addresses && !$addresses['required'])
+        <div class="as-alert as-error" role="status">{{ $ui->t('ui_address_warning') }}
+            @if($addresses['incomplete'] > 0){{ $ui->t('ui_address_incomplete', ['incomplete' => $addresses['incomplete'], 'newest' => $addresses['newest'],
+            'missing' => implode(', ', array_map(static fn ($field) => $ui->t('address_field_' . $field) . ' ' . $addresses['missing'][$field], array_keys($addresses['missing'])))]) }}@endif</div>
     @endif
 
     <main>
