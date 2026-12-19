@@ -86,10 +86,12 @@ it('ships LF text files without local paths, addresses or keys', function () {
 
     foreach ($files as $file => $text) {
         $own = $file === 'LICENSE' ? '' : $text;
+        // The plugin manifest names its author with the public contact address.
+        $mail = $file === '.claude-plugin/plugin.json' ? '' : $own;
 
         expect(str_contains($text, "\r"))->toBeFalse("$file has CR line endings")
             ->and(preg_match('#[A-Za-z]:[\\\\/](projects|Users|Programs)|/home/[a-z]|/Users/[A-Za-z]#', $own))->toBe(0, "$file carries a local path")
-            ->and(preg_match('/[A-Za-z0-9._%+-]+@(?!example\.(com|test|org))[A-Za-z0-9-]+\.[A-Za-z]{2,}/', $own))->toBe(0, "$file carries an e-mail address")
+            ->and(preg_match('/[A-Za-z0-9._%+-]+@(?!example\.(com|test|org))[A-Za-z0-9-]+\.[A-Za-z]{2,}/', $mail))->toBe(0, "$file carries an e-mail address")
             ->and(preg_match('/sk_(live|test)_[A-Za-z0-9]{8,}|whsec_[A-Za-z0-9]{16,}/', $text))->toBe(0, "$file carries a key");
     }
 });
