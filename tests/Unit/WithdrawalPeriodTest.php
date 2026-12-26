@@ -90,6 +90,30 @@ it('adds the holidays of the config and reports entries it cannot read', functio
         ->and($days->knows('DE', 2027))->toBeFalse();
 });
 
+it('reports a built-in list as missing after the last year it was checked for, and still counts its days', function () {
+    $days = new Holidays('SK', ['SK' => ['01-07']]);
+    afsubPeriodBoot('Europe/Bratislava', 'CZ');
+    $now = afsubReview()->holidays()['missing_lists'];
+    afsubAt('2027-12-20 10:00:00');
+
+    expect([$days->knows('SK', 2027), $days->knows('SK', 2028)])->toBe([true, false])
+        ->and($days->workingDay('2028-01-06', ['SK']))->toBe('2028-01-10')
+        ->and($now)->toBe([])
+        ->and(afsubReview()->holidays()['missing_lists'])->toBe(['CZ']);
+});
+
+it('keeps no end for a staff read', function () {
+    afsubPeriodBoot('Europe/Bratislava');
+    $uuid = afsubActive();
+    $this->app->make(Reads::class)->member($uuid);
+    afsubReview()->refused();
+    $staff = DB::table('afsub_consents')->value('withdrawal_ends_ts');
+    $this->app->make(WithdrawalWindow::class)->state($uuid);
+
+    expect($staff)->toBeNull()
+        ->and((int) DB::table('afsub_consents')->value('withdrawal_ends_ts'))->toBe(strtotime('2026-12-21T23:00:00Z'));
+});
+
 it('counts in the zone kept with the consent after the site moved', function () {
     afsubPeriodBoot('Europe/Bratislava');
     $uuid = afsubActive();

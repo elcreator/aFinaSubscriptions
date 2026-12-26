@@ -160,7 +160,7 @@ return [
     'ui_address_incomplete' => ':incomplete of the newest :newest lack one (:missing).',
     'ui_holidays_warning' => 'Some public holidays may not extend the withdrawal period; weekends and the known holidays do.',
     'ui_holidays_seller' => 'Set your own country in withdrawal.seller_country.',
-    'ui_holidays_missing' => 'No holiday list for: :countries. Add it in withdrawal.holidays.',
+    'ui_holidays_missing' => 'No holiday list checked for this period: :countries. Add the days in withdrawal.holidays; for SK and CZ update the package.',
     'ui_holidays_buyers' => 'Recent buyers without a known country: :count.',
     'ui_holidays_invalid' => 'Entries of withdrawal.holidays that are not used: :entries.',
     'ui_notice_reason_cleared' => 'The reason was cleared.',

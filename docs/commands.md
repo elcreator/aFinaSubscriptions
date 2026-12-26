@@ -68,9 +68,9 @@ The package stores the mode, the consent time and its time zone, the text versio
 **The last day.** The day of the contract does not count, and the window ends with the last hour of the last day (LB-EU-REG-1182-3), in the site's time zone at the consent, which is kept with it.
 
 - A last day that is a Saturday, a Sunday or a public holiday moves on to the next working day (LB-EU-REG-1182-3-4). Holidays count in the seller's country (`withdrawal.seller_country`) and in the buyer's (the country of the address given at the opening): the day must be a working day in both.
-- Slovakia (LB-SK-HOLIDAYS) and Czechia (LB-CZ-HOLIDAYS) are built in. Other countries and single days go into `withdrawal.holidays`.
+- Slovakia (LB-SK-HOLIDAYS) and Czechia (LB-CZ-HOLIDAYS) are built in and checked for 2026 and 2027; later their days still count, but the country is shown as missing until the package is updated. Other countries and single days go into `withdrawal.holidays`.
 - A country without a list, a buyer without a known country or a seller country not set never shortens the window: weekends and the other list still count. The module shows what is missing on every view except Member, and so do `subscriptions.health` (`withdrawal_holidays`) and `php artisan afsub:withdrawals`.
-- An end that `state()` has returned is kept and never made earlier, also when a list, the seller country or the site's time zone changes.
+- An end that `state()` has returned is kept with the consent and never made earlier, also when a list, the seller country or the site's time zone changes. Staff views (the member page, `subscriptions.member`, `afsub:withdrawals`) keep nothing; pass `keep: false` for such a read.
 
 `php artisan afsub:withdrawals` also lists withdrawals to check. It refunds nothing:
 

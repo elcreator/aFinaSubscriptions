@@ -4,7 +4,7 @@ namespace Elcreator\aFinaSubscriptions\Withdrawal;
 
 /**
  * Public holidays that extend a withdrawal period (LB-EU-REG-1182-3-4): built in for Slovakia (LB-SK-HOLIDAYS) and
- * Czechia (LB-CZ-HOLIDAYS), read for 2026 and later, plus the days of config `withdrawal.holidays`, which only add.
+ * Czechia (LB-CZ-HOLIDAYS), checked for 2026 and 2027, plus the days of config `withdrawal.holidays`, which only add.
  * A day whose status is disputed counts, as it can only make the period longer; it is marked unverified.
  */
 final class Holidays
@@ -49,6 +49,9 @@ final class Holidays
         ],
     ];
 
+    /** The last year the built-in lists were checked for: later they still extend a period, but count as missing. */
+    public const CHECKED_UNTIL = 2027;
+
     /** @var array<string, list<string>> */
     private array $extra = [];
     /** @var list<string> config entries that name no country or no day */
@@ -87,10 +90,10 @@ final class Holidays
         return $this->invalid;
     }
 
-    /** Whether the country has a list for the year: single dates of another year are none. */
+    /** Whether the country has a list for the year: single dates of another year are none, nor is a built-in one not checked for it. */
     public function knows(string $country, int $year): bool
     {
-        return $this->of($country, $year) !== [];
+        return isset(self::BUILT_IN[$country]) ? $year <= self::CHECKED_UNTIL : $this->of($country, $year) !== [];
     }
 
     /** @return array<string, bool> the country's holidays of a year by date, true where unverified */

@@ -93,7 +93,7 @@ final class WithdrawalReview
     /** @return array<string, mixed>|null */
     private function check(object $row, string $now): ?array
     {
-        $state = $this->window->state((string) $row->uuid);
+        $state = $this->window->state((string) $row->uuid, null, false);
 
         if (($state['closes_at'] ?? null) === null) {
             return null;

@@ -387,7 +387,7 @@ it('warns about missing holiday lists on every view except Member, and shows the
     $this->app->forgetInstance(Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalReview::class);
     $this->app->forgetInstance(Elcreator\aFinaSubscriptions\Admin\Reads::class);
 
-    expect($list)->toContain($warning)->toContain('withdrawal.seller_country')->toContain('No holiday list for: DE.')
+    expect($list)->toContain($warning)->toContain('withdrawal.seller_country')->toContain('No holiday list checked for this period: DE.')
         ->and($member)->not->toContain($warning)->toContain('runs until 2026-12-21 23:59 (Europe/Bratislava)')
         ->and(afsubGet([])->getContent())->not->toContain($warning);
 });

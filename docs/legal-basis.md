@@ -6,6 +6,7 @@ How sources were checked:
 
 - *Slov-Lex* means the text was read on Slov-Lex on the date given.
 - *Codex research* means an external legal research answer of 2026-12-08 that cites the official source. The owner had it checked; it is kept in the project's working notes, not in this repository.
+- *Publications Office of the EU* means the text was read in the Office's repository, which serves the texts of EUR-Lex, on the date given.
 - An entry marked **unverified** has not been checked against the official text.
 
 Defaults chosen pending the owner's confirmation are marked **default chosen**.
@@ -91,7 +92,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
   - Art. 3(1): "the day during which that event occurs or that action takes place shall not be considered as falling within the period in question."
   - Art. 3(2)(b): "a period expressed in days shall start at the beginning of the first hour of the first day and shall end with the expiry of the last hour of the last day of the period".
   - Recital 41: the Regulation "should apply to the calculation of the periods contained in this Directive. Therefore, all periods contained in this Directive should be understood to be expressed in calendar days."
-- **Note:** The Regulation names no time zone. **Default chosen:** the days are taken in the site's time zone at the time of the consent, kept with it.
+- **Note:** The Regulation names no time zone. By the owner's decision the days are taken in the site's time zone at the time of the consent, kept with it.
 - **Version:** OJ L 124, 8.6.1971; Directive OJ L 304, 22.11.2011.
 - **Checked:** 2026-12-26.
 - **Source:** https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:31971R1182 and https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32011L0083
@@ -119,7 +120,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 - **Act:** zákon č. 40/1964 Zb. Občiansky zákonník.
 - **Provision:** § 122 ods. 1 and ods. 3.
 - **Quote:** "Lehota určená podľa dní začína sa dňom, ktorý nasleduje po udalosti, ktorá je rozhodujúca pre jej začiatok." / "Ak posledný deň lehoty pripadne na sobotu, nedeľu alebo sviatok, je posledným dňom lehoty najbližší nasledujúci pracovný deň."
-- **Version:** the consolidated version of 2026-01-01.
+- **Version:** in force from 2026-07-31 to 2027-06-30. Slov-Lex shows the act as repealed by 260/2026 Z. z.; the rule from 2027-07-01 was not read. LB-EU-REG-1182-3 and LB-EU-REG-1182-3-4 do not depend on it.
 - **Checked:** 2026-12-26.
 - **Source:** https://www.slov-lex.sk/ezbierky/pravne-predpisy/SK/ZZ/1964/40/
 - **Used in:** `WithdrawalWindow::state()`, together with LB-EU-REG-1182-3 and LB-EU-REG-1182-3-4.
@@ -138,7 +139,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
   - 8 May and 15 September in 2026 only: § 4b "V roku 2026 nie sú sviatky uvedené v § 2 ods. 2 písm. e) a j) dňami pracovného pokoja." They are still called holidays.
 - **Official Journal:** the list for 2026 under Art. 2(1) of Regulation 1182/71 (C/2025/6771, 22.12.2025) names 15 September and leaves out 6 January, 8 May, 1 September, 28 October and 17 November. 6 January is a day of rest by the act, so it counts. No list for 2027 was found.
 - **Version:** in force from 2026-10-29. Its amendment, 256/2026 Z. z., only adds a memorial day; § 2 and § 4b are from 261/2025 Z. z., in force from 2025-11-01.
-- **Checked:** 2026-12-26. Check again when the act changes, at the latest before 2028.
+- **Checked:** 2026-12-26. Checked for 2026 and 2027 (`Holidays::CHECKED_UNTIL`); from 2028 the module shows the list as missing until it is checked again.
 - **Source:** https://www.slov-lex.sk/ezbierky/pravne-predpisy/SK/ZZ/1993/241/ and https://eur-lex.europa.eu/eli/C/2025/6771/oj
 - **Used in:** `Holidays::BUILT_IN`.
 
@@ -153,7 +154,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
   - § 2: Good Friday, Easter Monday, 1 May, 24, 25 and 26 December.
 - **Quote:** § 3 "Státní svátky a ostatní svátky jsou dny pracovního klidu".
 - **Version:** in force from 2026-05-13 (59/2026 Sb.). The version of 2025-01-01 has the same § 1 to § 3.
-- **Checked:** 2026-12-26. Check again when the act changes, at the latest before 2028.
+- **Checked:** 2026-12-26. Checked for 2026 and 2027 (`Holidays::CHECKED_UNTIL`); from 2028 the module shows the list as missing until it is checked again.
 - **Source:** https://www.zakonyprolidi.cz/cs/2000-245 and https://eur-lex.europa.eu/eli/C/2025/6771/oj
 - **Used in:** `Holidays::BUILT_IN`.
 
@@ -370,3 +371,4 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 4. **Consent evidence is kept for 3 years after the end** (LB-SK-CIVIL-101), then purged.
 5. **The withdrawal function** (LB-SK-CONSUMER-20A): R02 lets a manager carry out a declared withdrawal and refunds pro rata; the consumer's online function is the site's. Since R03 it files the withdrawal as an aFina refund request (K51d) that a manager approves or rejects; the owner decided (2026-12-10) that the manager decides these refunds. The detailed duties of § 20a and § 15 ods. 1 písm. f) are unverified.
 6. **The checkout box is required in both modes.** Under the service rules, a consumer who does not ask for an immediate start could instead buy access starting after the withdrawal period; the package does not offer that.
+7. **Disputed Slovak holidays extend the withdrawal period** (LB-SK-HOLIDAYS): 1 September, 28 October and 17 November every year, 8 May and 15 September in 2026.

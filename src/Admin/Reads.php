@@ -175,7 +175,7 @@ final class Reads
             'mails' => $mails,
             'consent' => $consent === null ? null : ['mode' => $consent['mode'], 'accepted_at' => $consent['accepted_at'], 'text_version' => $consent['text_version'],
                 'period_days' => $consent['period_days']],
-            'withdrawal' => $this->window->state($subscriptionId),
+            'withdrawal' => $this->window->state($subscriptionId, null, false),
             'revocations' => array_map(static fn ($r) => ['id' => (string) $r->uuid, 'period_id' => (string) $periods->firstWhere('id', $r->period_id)?->uuid,
                 'kind' => (string) $r->kind, 'source' => (string) $r->source, 'refunded_minor' => (int) $r->refunded_minor,
                 'currency' => (string) $periods->firstWhere('id', $r->period_id)?->currency, 'proposed' => (int) $r->proposed,
