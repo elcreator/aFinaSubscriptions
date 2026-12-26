@@ -114,6 +114,20 @@ it('keeps no end for a staff read', function () {
         ->and((int) DB::table('afsub_consents')->value('withdrawal_ends_ts'))->toBe(strtotime('2026-12-21T23:00:00Z'));
 });
 
+it('returns the later end another request kept since the consent was read', function () {
+    afsubPeriodBoot('Europe/Bratislava');
+    $uuid = afsubActive();
+    $consents = $this->app->make(Elcreator\aFinaSubscriptions\Withdrawal\Consents::class);
+    $id = (int) afsubRow($uuid)->id;
+    $later = strtotime('2026-12-23T23:00:00Z');
+    // Both requests read the consent before either kept an end.
+    $first = $consents->keepEnd($id, null, $later);
+    $second = $consents->keepEnd($id, null, strtotime('2026-12-21T23:00:00Z'));
+
+    expect([$first, $second])->toBe([$later, $later])
+        ->and((int) DB::table('afsub_consents')->value('withdrawal_ends_ts'))->toBe($later);
+});
+
 it('counts in the zone kept with the consent after the site moved', function () {
     afsubPeriodBoot('Europe/Bratislava');
     $uuid = afsubActive();

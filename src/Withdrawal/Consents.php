@@ -90,10 +90,15 @@ final class Consents
             return $kept;
         }
 
-        DB::table(self::TABLE)->where('subscription_id', $subscriptionId)
+        $won = DB::table(self::TABLE)->where('subscription_id', $subscriptionId)
             ->where(static fn ($q) => $q->whereNull('withdrawal_ends_ts')->orWhere('withdrawal_ends_ts', '<', $ends))->update(['withdrawal_ends_ts' => $ends]);
 
-        return $ends;
+        if ($won > 0) {
+            return $ends;
+        }
+
+        // Another request kept a later end meanwhile. A locking read: a transaction's snapshot may predate it.
+        return max($ends, (int) DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->lockForUpdate()->value('withdrawal_ends_ts'));
     }
 
     /**
