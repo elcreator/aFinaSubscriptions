@@ -192,7 +192,7 @@ final class Subscriptions
     /** A later form of the same open checkout: the buyer's country follows the address only when that one is kept. */
     private function keepAddress(int $subscriptionId, ?PostalAddress $address): void
     {
-        if ($this->addresses->store($subscriptionId, $address)) {
+        if ($this->addresses->store($subscriptionId, $address) && $address !== null) {
             $this->consents->buyer($subscriptionId, PayerAddresses::country($address));
         }
     }

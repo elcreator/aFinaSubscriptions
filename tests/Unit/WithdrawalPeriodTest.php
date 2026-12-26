@@ -233,6 +233,21 @@ it('keeps the buyer country of the address it keeps', function (string $intent) 
 })->with(['the same form again' => 'form-1', 'another form' => 'form-2'])
     ->skip(fn () => !PayerAddresses::supported(), 'needs an aFina with the address rule');
 
+it('knows no buyer country when the address put in place names none', function (string $intent) {
+    afsubPeriodBoot('Europe/Bratislava');
+    DB::table('afina_order_address_rule')->update(['enforced_at' => null, 'enforced_by' => null]);
+    $form = static fn (string $id, ?Elcreator\aFina\Commerce\PostalAddress $address) => afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(),
+        'https://site.example.test/thanks', 'https://site.example.test/plans', $id, $address);
+    $form('form-1', new Elcreator\aFina\Commerce\PostalAddress(city: 'Brno', country: 'CZ'));
+    $form($intent, null);
+    expect(DB::table('afsub_consents')->pluck('buyer_country')->all())->toBe(['CZ']);
+
+    $form($intent, new Elcreator\aFina\Commerce\PostalAddress(city: 'Wien'));
+    expect(DB::table('afsub_consents')->pluck('buyer_country')->all())->toBe([null])
+        ->and($this->app->make(PayerAddresses::class)->given((int) DB::table('afsub_consents')->value('subscription_id')))->toBe(['city' => 'Wien']);
+})->with(['the same form again' => 'form-1', 'another form' => 'form-2'])
+    ->skip(fn () => !PayerAddresses::supported(), 'needs an aFina with the address rule');
+
 it('names what is missing to extend the periods', function () {
     afsubPeriodBoot('Europe/Bratislava', null, ['Austria' => []]);
     afsubActive();

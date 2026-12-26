@@ -71,12 +71,10 @@ final class Consents
         return SiteTimezone::resolve(function_exists('evo') ? evo()->getConfig('site_timezone') : null);
     }
 
-    /** The buyer's country of a later form of the same open checkout; an unknown one keeps the country known before. */
+    /** The buyer's country of the address a later form of the same open checkout put in place; null when that one names none. */
     public function buyer(int $subscriptionId, ?string $country): void
     {
-        if ($country !== null) {
-            DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->update(['buyer_country' => $country, 'updated_at' => Carbon::now()]);
-        }
+        DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->update(['buyer_country' => $country, 'updated_at' => Carbon::now()]);
     }
 
     /**
