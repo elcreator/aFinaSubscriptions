@@ -214,6 +214,28 @@ it('names what is missing to extend the periods', function () {
     expect(afsubReview()->holidays())->toBeNull();
 });
 
+it('keeps warning about a period recorded longer than the one configured now', function () {
+    afsubPeriodBoot('Europe/Bratislava');
+    afsubActive();
+    DB::table('afsub_consents')->update(['period_days' => 60, 'buyer_country' => 'DE']);
+    // Accepted on 6 December 2026: 50 days later the 60 days still run, although 14 are configured.
+    afsubAt('2027-01-25 10:00:00');
+    $open = afsubReview()->holidays()['missing_lists'];
+    afsubAt('2027-04-01 10:00:00');
+
+    expect($open)->toBe(['DE'])
+        ->and(afsubReview()->holidays()['missing_lists'])->toBe([]);
+});
+
+it('asks for the list of the year in which a longer recorded period still ends', function () {
+    afsubPeriodBoot('Europe/Bratislava', 'SK');
+    afsubActive();
+    DB::table('afsub_consents')->update(['period_days' => 60, 'accepted_at' => '2027-12-01T10:00:00.000Z']);
+    afsubAt('2027-12-10 10:00:00');
+
+    expect(afsubReview()->holidays()['missing_lists'])->toBe(['SK']);
+});
+
 it('lists a refusal a later holiday list would not have made, and refunds nothing', function () {
     afsubPeriodBoot('Europe/Bratislava');
     $uuid = afsubActive();

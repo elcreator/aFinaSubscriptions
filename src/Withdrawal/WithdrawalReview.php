@@ -37,10 +37,18 @@ final class WithdrawalReview
     public function holidays(?string $environment = null): ?array
     {
         $now = $this->clock->now();
-        // The longest configured period plus room for the holidays after it.
-        $since = Time::addDays($now, -max(30, $this->settings->withdrawalDays + 30));
-        $rows = DB::table(Consents::TABLE)->where('mode', 'service')->where('accepted_at', '>=', $since)
+        // Each consent by the period recorded with it, which may be longer than the configured one, plus room for the
+        // holidays after it. No period is recorded longer than 365 days (Settings).
+        $service = DB::table(Consents::TABLE)->where('mode', 'service')->where('accepted_at', '>=', Time::addDays($now, -(365 + 30)))
             ->when($environment !== null, static fn ($q) => $q->where('environment', $environment));
+        $periods = (clone $service)->distinct()->pluck('period_days')->all();
+        $rows = (clone $service)->where(static function ($q) use ($periods, $now): void {
+            $q->whereRaw('1 = 0');
+
+            foreach ($periods as $days) {
+                $q->orWhere(static fn ($p) => $p->where('period_days', $days)->where('accepted_at', '>=', Time::addDays($now, -((int) $days + 30))));
+            }
+        });
 
         if ($this->settings->subscriptionMode !== 'service' && !(clone $rows)->exists()) {
             return null;
@@ -48,7 +56,8 @@ final class WithdrawalReview
 
         $countries = array_values(array_unique(array_filter([$this->holidays->seller,
             ...(clone $rows)->whereNotNull('buyer_country')->distinct()->orderBy('buyer_country')->pluck('buyer_country')->all()])));
-        $years = array_unique([(int) substr($now, 0, 4), (int) substr(Time::addDays($now, $this->settings->withdrawalDays), 0, 4)]);
+        $longest = max($this->settings->withdrawalDays, (int) (clone $rows)->max('period_days'));
+        $years = array_unique([(int) substr($now, 0, 4), (int) substr(Time::addDays($now, $longest), 0, 4)]);
 
         return [
             'seller_country' => $this->holidays->seller,
