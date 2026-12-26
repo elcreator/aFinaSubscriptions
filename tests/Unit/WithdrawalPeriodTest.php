@@ -129,6 +129,21 @@ it('returns the later end another request kept since the consent was read', func
         ->and((int) DB::table('afsub_consents')->value('withdrawal_ends_ts'))->toBe($later);
 });
 
+it('returns the later end another request kept although the end read before was enough', function () {
+    afsubPeriodBoot('Europe/Bratislava');
+    $uuid = afsubActive();
+    $consents = $this->app->make(Elcreator\aFinaSubscriptions\Withdrawal\Consents::class);
+    $id = (int) afsubRow($uuid)->id;
+    $read = strtotime('2026-12-21T23:00:00Z');
+    $later = strtotime('2026-12-23T23:00:00Z');
+    $consents->keepEnd($id, null, $read);
+    // A worker with another holiday list extends it after this request read the consent.
+    $consents->keepEnd($id, $read, $later);
+
+    expect($consents->keepEnd($id, $read, $read))->toBe($later)
+        ->and((int) DB::table('afsub_consents')->value('withdrawal_ends_ts'))->toBe($later);
+});
+
 it('counts in the zone kept with the consent after the site moved', function () {
     afsubPeriodBoot('Europe/Bratislava');
     $uuid = afsubActive();

@@ -86,10 +86,7 @@ final class Consents
      */
     public function keepEnd(int $subscriptionId, ?int $kept, int $ends): int
     {
-        if ($kept !== null && $kept >= $ends) {
-            return $kept;
-        }
-
+        $ends = max($ends, $kept ?? 0);
         $won = DB::table(self::TABLE)->where('subscription_id', $subscriptionId)
             ->where(static fn ($q) => $q->whereNull('withdrawal_ends_ts')->orWhere('withdrawal_ends_ts', '<', $ends))->update(['withdrawal_ends_ts' => $ends]);
 
@@ -97,7 +94,7 @@ final class Consents
             return $ends;
         }
 
-        // Another request kept a later end meanwhile. A locking read: a transaction's snapshot may predate it.
+        // This end or a later one is kept already, maybe since the consent was read. A locking read: a transaction's snapshot may predate it.
         return max($ends, (int) DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->lockForUpdate()->value('withdrawal_ends_ts'));
     }
 
