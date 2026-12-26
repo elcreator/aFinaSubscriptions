@@ -4,6 +4,7 @@ namespace Elcreator\aFinaSubscriptions\Withdrawal;
 
 use Elcreator\aFina\Finance\Refunds\RefundRequests;
 use Elcreator\aFinaSubscriptions\History\History;
+use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Refunds\RefundEvents;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\Settings;
@@ -38,15 +39,18 @@ final class WithdrawalReview
     {
         $now = $this->clock->now();
         // Each consent by the period recorded with it, which may be longer than the configured one, plus room for the
-        // holidays after it. No period is recorded longer than 365 days (Settings).
-        $service = DB::table(Consents::TABLE)->where('mode', 'service')->where('accepted_at', '>=', Time::addDays($now, -(365 + 30)))
+        // holidays after it. It runs from the first paid period, which a delayed payment starts long after the consent.
+        $service = DB::table(Consents::TABLE)->where('mode', 'service')
             ->when($environment !== null, static fn ($q) => $q->where('environment', $environment));
         $periods = (clone $service)->distinct()->pluck('period_days')->all();
         $rows = (clone $service)->where(static function ($q) use ($periods, $now): void {
             $q->whereRaw('1 = 0');
 
             foreach ($periods as $days) {
-                $q->orWhere(static fn ($p) => $p->where('period_days', $days)->where('accepted_at', '>=', Time::addDays($now, -((int) $days + 30))));
+                $since = Time::addDays($now, -((int) $days + 30));
+                $q->orWhere(static fn ($p) => $p->where('period_days', $days)->where(static fn ($s) => $s->where('accepted_at', '>=', $since)
+                    ->orWhereIn('subscription_id', DB::table(PeriodSettler::TABLE)->select('subscription_id')->where('billing_reason', 'create')
+                        ->whereIn('status', PeriodSettler::ACCEPTED)->whereRaw('coalesce(period_start, paid_at) >= ?', [$since]))));
             }
         });
 

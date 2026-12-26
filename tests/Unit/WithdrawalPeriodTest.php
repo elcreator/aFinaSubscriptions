@@ -241,6 +241,23 @@ it('keeps warning about a period recorded longer than the one configured now', f
         ->and(afsubReview()->holidays()['missing_lists'])->toBe([]);
 });
 
+it('warns about a period still open because the payment came long after the consent', function (?string $start) {
+    afsubPeriodBoot('Europe/Bratislava');
+    afsubActive();
+    // Accepted on 6 December 2026, paid 86 days later.
+    DB::table('afsub_periods')->update(['period_start' => $start, 'paid_at' => '2027-03-02T10:00:00.000Z']);
+    DB::table('afsub_consents')->update(['buyer_country' => 'DE']);
+    afsubAt('2027-03-05 10:00:00');
+    $listless = afsubReview()->holidays();
+    DB::table('afsub_consents')->update(['buyer_country' => null]);
+    $unknown = afsubReview()->holidays();
+    afsubAt('2027-06-01 10:00:00');
+
+    expect($listless['missing_lists'])->toBe(['DE'])
+        ->and($unknown['unknown_buyers'])->toBe(1)
+        ->and(afsubReview()->holidays()['unknown_buyers'])->toBe(0);
+})->with(['by the start of the period' => '2027-03-02T10:00:00.000Z', 'by the payment when no start is known' => null]);
+
 it('asks for the list of the year in which a longer recorded period still ends', function () {
     afsubPeriodBoot('Europe/Bratislava', 'SK');
     afsubActive();
