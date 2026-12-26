@@ -90,6 +90,12 @@ final class Holidays
         return $this->invalid;
     }
 
+    /** @return list<string> every country with days: the seller's and those of the config first, then the built-in ones */
+    public function countries(): array
+    {
+        return array_values(array_unique(array_filter([$this->seller, ...array_keys($this->extra), ...array_keys(self::BUILT_IN)])));
+    }
+
     /** Whether the country has a list for the year: single dates of another year are none, nor is a built-in one not checked for it. */
     public function knows(string $country, int $year): bool
     {

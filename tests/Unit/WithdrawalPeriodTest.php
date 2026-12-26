@@ -69,6 +69,18 @@ it('moves on to a day that is a working day for the seller and the buyer', funct
     'Good Friday to Easter Monday' => ['CZ', 'CZ', '2027-03-12T10:00:00.000Z', '2027-03-30T22:00:00.000Z'],
 ]);
 
+it('assumes no seller country and takes the holidays of any country from the config', function () {
+    $default = (require dirname(__DIR__, 2) . '/config/aFinaSubscriptions.php')['withdrawal'];
+    afsubPeriodBoot('Europe/Vienna', 'AT', ['AT' => ['01-06', 'easter+39', '10-26']]);
+    // 26 October 2027, a Tuesday, is the last of the 14 days.
+    $ends = afsubEnd('2027-10-12T10:00:00.000Z', 'AT');
+
+    expect([$default['seller_country'], $default['holidays']])->toBe([null, []])
+        ->and($ends)->toBe('2027-10-27T22:00:00.000Z')
+        ->and(afsubReview()->holidays()['missing_lists'])->toBe([])
+        ->and((new Holidays('PL', ['AT' => ['10-26']]))->countries())->toBe(['PL', 'AT', 'SK', 'CZ']);
+});
+
 it('counts disputed Slovak days and marks them unverified', function () {
     $days = new Holidays('SK');
 

@@ -30,7 +30,7 @@ class WithdrawalsCommand extends Command
             }
         }
 
-        foreach (array_unique(array_filter([$holidays->seller, 'SK', 'CZ'])) as $country) {
+        foreach ($holidays->countries() as $country) {
             foreach ([$year, $year + 1] as $listed) {
                 $days = $holidays->of($country, $listed);
                 $this->line("{$country} {$listed}: " . ($days === [] ? 'no list' : implode(', ', array_map(

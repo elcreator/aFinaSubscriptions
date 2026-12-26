@@ -7,6 +7,7 @@ How sources were checked:
 - *Slov-Lex* means the text was read on Slov-Lex on the date given.
 - *Codex research* means an external legal research answer of 2026-12-08 that cites the official source. The owner had it checked; it is kept in the project's working notes, not in this repository.
 - *Publications Office of the EU* means the text was read in the Office's repository, which serves the texts of EUR-Lex, on the date given.
+- An entry of one country (SK, CZ) is the national rule that was read, not an assumption about where the seller is. A seller in another country checks the matching rule there.
 - An entry marked **unverified** has not been checked against the official text.
 
 Defaults chosen pending the owner's confirmation are marked **default chosen**.
