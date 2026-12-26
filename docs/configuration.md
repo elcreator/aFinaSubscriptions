@@ -14,8 +14,7 @@ Put the settings under `cms.settings.aFinaSubscriptions`; `config/aFinaSubscript
 ],
 'connections' => ['live' => '<aFina connection id>', 'test' => '<aFina connection id>'],
 'tax' => ['rate_bp' => 2300],                 // your rate, e.g. 23 % in Slovakia (LB-SK-VAT-27-1); prices include it
-'withdrawal' => ['period_days' => 14, 'text_version' => '2026-12', 'seller_country' => 'AT'],  // your country
-                                               // LB-EU-CRD-9-1, LB-SK-CONSUMER-20-1
+'withdrawal' => ['period_days' => 14, 'text_version' => '2026-12'],  // LB-EU-CRD-9-1, LB-SK-CONSUMER-20-1
 ```
 
 Each plan's provider price is looked up in two places, in this order:
