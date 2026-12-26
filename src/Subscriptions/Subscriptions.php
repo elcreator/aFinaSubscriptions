@@ -111,8 +111,7 @@ final class Subscriptions
                         throw new SubscriptionRefused('intent_conflict');
                     }
 
-                    $this->addresses->store((int) $existing->id, $address);
-                    $this->consents->buyer((int) $existing->id, PayerAddresses::country($address));
+                    $this->keepAddress((int) $existing->id, $address);
 
                     return [$existing, $this->checkouts->calling((int) $existing->id, $now)];
                 }
@@ -130,8 +129,7 @@ final class Subscriptions
                     throw new SubscriptionRefused('checkout_open');
                 }
 
-                $this->addresses->store((int) $pending->id, $address);
-                $this->consents->buyer((int) $pending->id, PayerAddresses::country($address));
+                $this->keepAddress((int) $pending->id, $address);
 
                 return [$pending, $this->checkouts->calling((int) $pending->id, $now)];
             }
@@ -189,6 +187,14 @@ final class Subscriptions
             OutcomeStatus::PENDING, OutcomeStatus::CONFIRMED => new CommandResult(CommandResult::CHECKOUT, 'pending', (string) $row->uuid, $answer->redirectUrl),
             default => new CommandResult(CommandResult::CHECKOUT, 'unknown', (string) $row->uuid),
         };
+    }
+
+    /** A later form of the same open checkout: the buyer's country follows the address only when that one is kept. */
+    private function keepAddress(int $subscriptionId, ?PostalAddress $address): void
+    {
+        if ($this->addresses->store($subscriptionId, $address)) {
+            $this->consents->buyer($subscriptionId, PayerAddresses::country($address));
+        }
     }
 
     /**

@@ -2,6 +2,7 @@
 
 /** The end of the withdrawal period: LB-EU-REG-1182-3, LB-EU-REG-1182-3-4, LB-SK-HOLIDAYS, LB-CZ-HOLIDAYS. */
 
+use Elcreator\aFinaSubscriptions\Addresses\PayerAddresses;
 use Elcreator\aFinaSubscriptions\Admin\Reads;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
 use Elcreator\aFinaSubscriptions\Withdrawal\Holidays;
@@ -191,6 +192,19 @@ it('takes the buyer country of a later form of the same checkout', function () {
 
     expect(DB::table('afsub_consents')->pluck('buyer_country')->all())->toBe(['CZ']);
 });
+
+it('keeps the buyer country of the address it keeps', function (string $intent) {
+    afsubPeriodBoot('Europe/Bratislava');
+    // An incomplete address reaches a checkout only while aFina's address rule is off.
+    DB::table('afina_order_address_rule')->update(['enforced_at' => null, 'enforced_by' => null]);
+    $uuid = afsubCheckout();
+    afsubSubscriptions()->checkout(42, 'silver-monthly', 'test', afsubConsent(), 'https://site.example.test/thanks', 'https://site.example.test/plans',
+        $intent, new Elcreator\aFina\Commerce\PostalAddress(city: 'Brno', country: 'CZ'));
+
+    expect(DB::table('afsub_consents')->pluck('buyer_country')->all())->toBe(['SK'])
+        ->and($this->app->make(PayerAddresses::class)->given((int) afsubRow($uuid)->id)['country'])->toBe('SK');
+})->with(['the same form again' => 'form-1', 'another form' => 'form-2'])
+    ->skip(fn () => !PayerAddresses::supported(), 'needs an aFina with the address rule');
 
 it('names what is missing to extend the periods', function () {
     afsubPeriodBoot('Europe/Bratislava', null, ['Austria' => []]);
