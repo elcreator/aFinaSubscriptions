@@ -200,6 +200,12 @@ final class PayerAddresses
             'missing' => array_replace(array_intersect_key(array_flip(AddressCheck::FIELDS), $counts), $counts)];
     }
 
+    /** The country code of an address, null when it names none for sure. */
+    public static function country(?PostalAddress $address): ?string
+    {
+        return $address?->country ?? (class_exists(Countries::class) ? Countries::fromProfile($address?->countryText) : null);
+    }
+
     /** @return array<string, string> */
     private static function fromPostal(?PostalAddress $address): array
     {

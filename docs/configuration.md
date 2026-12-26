@@ -78,6 +78,8 @@ See [Commands and withdrawal](commands.md) and [Legal basis](legal-basis.md).
 | --- | --- | --- |
 | `withdrawal.subscription_mode` | `service` or `content`, `service` | `service`: pro-rata refund within the period. `content`: the box waives the right once access starts. |
 | `withdrawal.period_days` | int 0-365, `14` | Days of the withdrawal period. |
+| `withdrawal.seller_country` | two letters or null, `null` | The seller's country. Its public holidays extend the withdrawal period, as the buyer's do. Null: not set, and the module warns. |
+| `withdrawal.holidays` | list of days per country, `[]` | Public holidays added to the built-in lists of `SK` and `CZ`: `MM-DD` every year, `YYYY-MM-DD` once, `easter-2` or `easter+1` by Easter Sunday, e.g. `['AT' => ['01-06', 'easter+39', '2027-10-26']]`. They only add days. See [Withdrawal](commands.md#withdrawal). |
 | `withdrawal.text_version` | string up to 32, `'1'` | Version of the checkout text. A checkout with another version is refused. |
 | `withdrawal.retention_years` | int 1-10, `3` | Years consent evidence is kept after the subscription ended. |
 | `tax.rate_bp` | int or null, `null` | Tax rate of the period orders in basis points (2300 = 23 %). Plan prices include it. |

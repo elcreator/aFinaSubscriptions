@@ -112,6 +112,7 @@ final class Subscriptions
                     }
 
                     $this->addresses->store((int) $existing->id, $address);
+                    $this->consents->buyer((int) $existing->id, PayerAddresses::country($address));
 
                     return [$existing, $this->checkouts->calling((int) $existing->id, $now)];
                 }
@@ -130,6 +131,7 @@ final class Subscriptions
                 }
 
                 $this->addresses->store((int) $pending->id, $address);
+                $this->consents->buyer((int) $pending->id, PayerAddresses::country($address));
 
                 return [$pending, $this->checkouts->calling((int) $pending->id, $now)];
             }
@@ -158,7 +160,7 @@ final class Subscriptions
                 'updated_at' => Carbon::now(),
             ]);
             $row = $this->store->find($id);
-            $this->consents->record($row, $consent, $this->settings->withdrawalDays, $this->settings->subscriptionMode);
+            $this->consents->record($row, $consent, $this->settings->withdrawalDays, $this->settings->subscriptionMode, PayerAddresses::country($address));
             $this->addresses->store($id, $address);
             $this->checkouts->start($checkout, $id, $plan->code, Time::addMinutes($now, $this->settings->checkoutTtlMinutes));
 

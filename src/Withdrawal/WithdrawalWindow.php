@@ -2,19 +2,25 @@
 
 namespace Elcreator\aFinaSubscriptions\Withdrawal;
 
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFinaSubscriptions\Periods\PeriodSettler;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Time;
+use EvolutionCMS\Support\SiteTimezone;
 use Illuminate\Support\Facades\DB;
 
 /**
- * The consumer's withdrawal window of a subscription and what they owe on withdrawal. Read only: the withdrawal
- * function of the online interface (LB-SK-CONSUMER-20A) and the refund are carried out elsewhere (R02).
+ * The consumer's withdrawal window of a subscription and what they owe on withdrawal. It writes only the latest end
+ * it has shown: the withdrawal function of the online interface (LB-SK-CONSUMER-20A) and the refund are carried out elsewhere (R02).
  *
  * - The window opens when the contract is concluded (the first, `create` period) and lasts the period recorded
  *   with the consent (LB-EU-CRD-9-1, LB-SK-CONSUMER-20-1). It arises once per contract: renewals and plan changes
  *   open none (LB-CJEU-C-565-22).
+ * - The day of the contract does not count and the window ends with the last hour of the last day
+ *   (LB-EU-REG-1182-3, LB-SK-CIVIL-122), taken in the time zone kept with the consent. A last day that is a Saturday, a Sunday or a
+ *   public holiday in the seller's or the buyer's country moves on to the next working day in both
+ *   (LB-EU-REG-1182-3-4). An end once shown is never made earlier by another zone or holiday list.
  * - In `service` mode the consumer may withdraw in the window and pays for what was actually provided
  *   (LB-EU-CRD-14-3, LB-SK-CONSUMER-21-5), by default pro rata temporis (LB-CJEU-C-641-19).
  * - In `content` mode the waiver given at checkout ends the right once access starts (LB-EU-CRD-16-M,
@@ -22,13 +28,16 @@ use Illuminate\Support\Facades\DB;
  */
 final class WithdrawalWindow
 {
-    public function __construct(private Consents $consents, private SubscriptionStore $store, private Clock $clock)
+    public function __construct(private Consents $consents, private SubscriptionStore $store, private Clock $clock,
+        private Holidays $holidays = new Holidays())
     {
     }
 
     /**
-     * @return array{mode: string, concluded_at: ?string, closes_at: ?string, open: bool, reason: string}|null null for an unknown
-     *         subscription or one without a consent
+     * `closes_at` is the first moment after the window, `last_day` its last day in `zone`.
+     *
+     * @return array{mode: string, concluded_at: ?string, closes_at: ?string, last_day: ?string, zone: string, open: bool, reason: string}|null
+     *         null for an unknown subscription or one without a consent
      */
     public function state(string $subscriptionUuid, ?string $at = null): ?array
     {
@@ -41,7 +50,8 @@ final class WithdrawalWindow
 
         $first = $this->firstPeriod((int) $row->id);
         $concluded = $first === null ? null : (string) ($first->period_start ?? $first->paid_at);
-        $closes = $concluded === null ? null : Time::addDays($concluded, $consent['period_days']);
+        $zone = SiteTimezone::isValid($consent['day_zone']) ? $consent['day_zone'] : Consents::siteZone();
+        $closes = $concluded === null ? null : $this->closes((int) $row->id, $consent, $concluded, $zone);
         $at ??= $this->clock->now();
         $reason = match (true) {
             $consent['mode'] !== 'service' => 'waived',
@@ -51,7 +61,8 @@ final class WithdrawalWindow
             default => 'open',
         };
 
-        return ['mode' => $consent['mode'], 'concluded_at' => $concluded, 'closes_at' => $closes, 'open' => $reason === 'open', 'reason' => $reason];
+        return ['mode' => $consent['mode'], 'concluded_at' => $concluded, 'closes_at' => $closes,
+            'last_day' => $closes === null ? null : self::local($closes, $zone)->modify('-1 second')->format('Y-m-d'), 'zone' => $zone, 'open' => $reason === 'open', 'reason' => $reason];
     }
 
     /**
@@ -90,6 +101,34 @@ final class WithdrawalWindow
             'used_seconds' => $used,
             'total_seconds' => $total,
         ];
+    }
+
+    /** @param array<string, mixed> $consent */
+    private function closes(int $subscriptionId, array $consent, string $concluded, string $zone): string
+    {
+        $days = $consent['period_days'];
+
+        // No withdrawal period configured: nothing to extend.
+        if ($days === 0) {
+            return $concluded;
+        }
+
+        $last = (new \DateTimeImmutable(self::local($concluded, $zone)->format('Y-m-d') . ' 12:00:00', new \DateTimeZone('UTC')))->modify("+{$days} days");
+        $last = $this->holidays->workingDay($last->format('Y-m-d'), array_values(array_filter([$this->holidays->seller, $consent['buyer_country']])));
+        $next = (new \DateTimeImmutable($last, new \DateTimeZone('UTC')))->modify('+1 day')->format('Y-m-d');
+        $ends = (new \DateTimeImmutable($next . ' 00:00:00', new \DateTimeZone($zone)))->getTimestamp();
+
+        // Shown before this rule as days of 24 hours, up to an hour later when the clocks went forward meanwhile.
+        if ($consent['day_zone_from'] !== Consents::RECORDED) {
+            $ends = max($ends, (int) ceil((float) self::local(Time::addDays($concluded, $days), 'UTC')->format('U.v')));
+        }
+
+        return Timestamp::format(new \DateTimeImmutable('@' . $this->consents->keepEnd($subscriptionId, $consent['withdrawal_ends_ts'], $ends)));
+    }
+
+    private static function local(string $time, string $zone): \DateTimeImmutable
+    {
+        return Timestamp::parse($time)->setTimezone(new \DateTimeZone($zone));
     }
 
     /** The accepted period that concluded the contract. */

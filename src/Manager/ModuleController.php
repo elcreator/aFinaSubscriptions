@@ -184,6 +184,7 @@ final class ModuleController
             'statuses' => Status::ALL,
             'data' => $data,
             'addresses' => $member === '' ? $reads->payerAddresses() : null,
+            'holidays' => $member === '' ? $reads->withdrawalHolidays() : null,
             'canRefund' => $gate->canRefund(),
             'canManage' => $gate->can(Permissions::MANAGE),
             'notice' => $failure === null ? $notice : null,

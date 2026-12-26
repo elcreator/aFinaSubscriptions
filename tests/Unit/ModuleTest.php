@@ -374,3 +374,20 @@ it('warns while the address rule is off also when no newest subscription lacks a
         expect($page)->toContain('Subscriptions may be opened without the payer')->not->toContain('of the newest');
     }
 })->skip(!class_exists(Elcreator\aFina\Addresses\AddressRule::class), 'needs an aFina with the address rule');
+
+it('warns about missing holiday lists on every view except Member, and shows the end of the window in its own zone', function () {
+    afsubAs(AFSUB_MEMBERSHIP_MANAGER);
+    AfsubTestCore::$config['site_timezone'] = 'Europe/Bratislava';
+    $uuid = afsubActive();
+    DB::table('afsub_consents')->update(['buyer_country' => 'DE']);
+    $warning = 'Some public holidays may not extend the withdrawal period';
+    $list = afsubGet([])->getContent();
+    $member = afsubGet(['member' => $uuid])->getContent();
+    $this->app->instance(Elcreator\aFinaSubscriptions\Withdrawal\Holidays::class, new Elcreator\aFinaSubscriptions\Withdrawal\Holidays('SK', ['DE' => ['10-03']]));
+    $this->app->forgetInstance(Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalReview::class);
+    $this->app->forgetInstance(Elcreator\aFinaSubscriptions\Admin\Reads::class);
+
+    expect($list)->toContain($warning)->toContain('withdrawal.seller_country')->toContain('No holiday list for: DE.')
+        ->and($member)->not->toContain($warning)->toContain('runs until 2026-12-21 23:59 (Europe/Bratislava)')
+        ->and(afsubGet([])->getContent())->not->toContain($warning);
+});

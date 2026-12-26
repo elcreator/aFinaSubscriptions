@@ -56,6 +56,14 @@
             'missing' => implode(', ', array_map(static fn ($field) => $ui->t('address_field_' . $field) . ' ' . $addresses['missing'][$field], array_keys($addresses['missing'])))]) }}@endif</div>
     @endif
 
+    @if($holidays && ($holidays['seller_country'] === null || $holidays['missing_lists'] || $holidays['unknown_buyers'] || $holidays['invalid']))
+        <div class="as-alert as-error" role="status">{{ $ui->t('ui_holidays_warning') }}
+            @if($holidays['seller_country'] === null){{ $ui->t('ui_holidays_seller') }}@endif
+            @if($holidays['missing_lists']){{ $ui->t('ui_holidays_missing', ['countries' => implode(', ', $holidays['missing_lists'])]) }}@endif
+            @if($holidays['unknown_buyers']){{ $ui->t('ui_holidays_buyers', ['count' => $holidays['unknown_buyers']]) }}@endif
+            @if($holidays['invalid']){{ $ui->t('ui_holidays_invalid', ['entries' => implode(', ', $holidays['invalid'])]) }}@endif</div>
+    @endif
+
     <main>
     @if($tab === 'plans' && is_array($data))
         <table>
@@ -165,7 +173,7 @@
                 <tr><th>{{ $ui->t('ui_erased_at') }}</th><td colspan="3">{{ $ui->when($data['erased_at']) }}</td></tr>
                 @endif
                 @if($data['withdrawal'])
-                <tr><th>{{ $ui->t('ui_withdrawal') }}</th><td colspan="3">{{ $ui->t('ui_withdrawal_' . $data['withdrawal']['reason'], ['until' => $ui->when($data['withdrawal']['closes_at'])]) }}</td></tr>
+                <tr><th>{{ $ui->t('ui_withdrawal') }}</th><td colspan="3">{{ $ui->t('ui_withdrawal_' . $data['withdrawal']['reason'], ['until' => $ui->until($data['withdrawal'])]) }}</td></tr>
                 @endif
             </tbody>
         </table>

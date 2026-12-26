@@ -81,6 +81,82 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
 - **Source:** https://www.slov-lex.sk/ezbierky/pravne-predpisy/SK/ZZ/2024/108/
 - **Used in:** config `withdrawal.period_days`; `Settings::$withdrawalDays`; `WithdrawalWindow::state()`.
 
+### LB-EU-REG-1182-3: how the 14 days are counted (EU)
+
+- **Status:** verified (Publications Office of the EU).
+- **Jurisdiction:** EU.
+- **Act:** Regulation (EEC, Euratom) No 1182/71 determining the rules applicable to periods, dates and time limits, applied to the periods of Directive 2011/83/EU by its recital 41.
+- **Provision:** Art. 3(1) second subparagraph and Art. 3(2)(b); recital 41 of Directive 2011/83/EU.
+- **Quote:**
+  - Art. 3(1): "the day during which that event occurs or that action takes place shall not be considered as falling within the period in question."
+  - Art. 3(2)(b): "a period expressed in days shall start at the beginning of the first hour of the first day and shall end with the expiry of the last hour of the last day of the period".
+  - Recital 41: the Regulation "should apply to the calculation of the periods contained in this Directive. Therefore, all periods contained in this Directive should be understood to be expressed in calendar days."
+- **Note:** The Regulation names no time zone. **Default chosen:** the days are taken in the site's time zone at the time of the consent, kept with it.
+- **Version:** OJ L 124, 8.6.1971; Directive OJ L 304, 22.11.2011.
+- **Checked:** 2026-12-26.
+- **Source:** https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:31971R1182 and https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32011L0083
+- **Used in:** `WithdrawalWindow::state()`.
+
+### LB-EU-REG-1182-3-4: a last day on a weekend or public holiday (EU)
+
+- **Status:** verified text (Publications Office of the EU). That Art. 3(4) covers the 14 days follows from recital 41 of Directive 2011/83/EU (LB-EU-REG-1182-3); the Directive does not say it itself.
+- **Jurisdiction:** EU.
+- **Act:** Regulation (EEC, Euratom) No 1182/71.
+- **Provision:** Art. 3(4); Art. 2(1) and 2(2) for public holidays and working days.
+- **Quote:**
+  - Art. 3(4): "Where the last day of a period expressed otherwise than in hours is a public holiday, Sunday or Saturday, the period shall end with the expiry of the last hour of the following working day."
+  - Art. 2(1): "'public holidays' means all days designated as such in the Member State or in the Community institution in which action is to be taken."
+- **Decision of the owner (2026-12-26):** the text leaves open whether the seller's or the buyer's country counts, so a holiday in either extends the period, and the next working day is one in both. A country without a list never shortens the period and is shown as missing.
+- **Version:** OJ L 124, 8.6.1971.
+- **Checked:** 2026-12-26.
+- **Source:** https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:31971R1182
+- **Used in:** `Holidays::workingDay()`; `WithdrawalWindow::state()`; config `withdrawal.seller_country` and `withdrawal.holidays`.
+
+### LB-SK-CIVIL-122: how the days are counted (SK)
+
+- **Status:** verified text (Slov-Lex). That it applies next to § 20 of zákon č. 108/2024 Z. z. is **unverified**: § 20 ods. 1 gives the 14 days, and no counting rule of its own was found in that act.
+- **Jurisdiction:** SK.
+- **Act:** zákon č. 40/1964 Zb. Občiansky zákonník.
+- **Provision:** § 122 ods. 1 and ods. 3.
+- **Quote:** "Lehota určená podľa dní začína sa dňom, ktorý nasleduje po udalosti, ktorá je rozhodujúca pre jej začiatok." / "Ak posledný deň lehoty pripadne na sobotu, nedeľu alebo sviatok, je posledným dňom lehoty najbližší nasledujúci pracovný deň."
+- **Version:** the consolidated version of 2026-01-01.
+- **Checked:** 2026-12-26.
+- **Source:** https://www.slov-lex.sk/ezbierky/pravne-predpisy/SK/ZZ/1964/40/
+- **Used in:** `WithdrawalWindow::state()`, together with LB-EU-REG-1182-3 and LB-EU-REG-1182-3-4.
+
+### LB-SK-HOLIDAYS: public holidays in Slovakia
+
+- **Status:** verified (Slov-Lex), except the days marked **unverified** below.
+- **Jurisdiction:** SK.
+- **Act:** zákon č. 241/1993 Z. z. o štátnych sviatkoch, dňoch pracovného pokoja a pamätných dňoch.
+- **Provision:** § 1, § 2 and § 4b.
+- **Days, every year:**
+  - § 1 with § 2 ods. 1: 1 January, 5 July, 29 August;
+  - § 2 ods. 2: 6 January, Good Friday, Easter Monday, 1 May, 8 May, 15 September, 1 November, 24, 25 and 26 December.
+- **Unverified, counted as holidays because that only makes the period longer:**
+  - 1 September (since 2024), 28 October (since 2021) and 17 November (since 2025-11-01): still state holidays under § 1, but § 2 ods. 3 says such a day "nie je dňom pracovného pokoja podľa odseku 1 ani sviatkom podľa osobitného predpisu".
+  - 8 May and 15 September in 2026 only: § 4b "V roku 2026 nie sú sviatky uvedené v § 2 ods. 2 písm. e) a j) dňami pracovného pokoja." They are still called holidays.
+- **Official Journal:** the list for 2026 under Art. 2(1) of Regulation 1182/71 (C/2025/6771, 22.12.2025) names 15 September and leaves out 6 January, 8 May, 1 September, 28 October and 17 November. 6 January is a day of rest by the act, so it counts. No list for 2027 was found.
+- **Version:** in force from 2026-10-29. Its amendment, 256/2026 Z. z., only adds a memorial day; § 2 and § 4b are from 261/2025 Z. z., in force from 2025-11-01.
+- **Checked:** 2026-12-26. Check again when the act changes, at the latest before 2028.
+- **Source:** https://www.slov-lex.sk/ezbierky/pravne-predpisy/SK/ZZ/1993/241/ and https://eur-lex.europa.eu/eli/C/2025/6771/oj
+- **Used in:** `Holidays::BUILT_IN`.
+
+### LB-CZ-HOLIDAYS: public holidays in Czechia
+
+- **Status:** verified on a private consolidated edition (zakonyprolidi.cz); the days of 2026 match the Official Journal list C/2025/6771.
+- **Jurisdiction:** CZ.
+- **Act:** zákon č. 245/2000 Sb. o státních svátcích, o ostatních svátcích, o významných dnech a o dnech pracovního klidu.
+- **Provision:** § 1, § 2 and § 3.
+- **Days, every year:**
+  - § 1: 1 January, 8 May, 5 July, 6 July, 28 September, 28 October, 17 November;
+  - § 2: Good Friday, Easter Monday, 1 May, 24, 25 and 26 December.
+- **Quote:** § 3 "Státní svátky a ostatní svátky jsou dny pracovního klidu".
+- **Version:** in force from 2026-05-13 (59/2026 Sb.). The version of 2025-01-01 has the same § 1 to § 3.
+- **Checked:** 2026-12-26. Check again when the act changes, at the latest before 2028.
+- **Source:** https://www.zakonyprolidi.cz/cs/2000-245 and https://eur-lex.europa.eu/eli/C/2025/6771/oj
+- **Used in:** `Holidays::BUILT_IN`.
+
 ### LB-CJEU-C-565-22: one withdrawal right per contract, not per renewal
 
 - **Status:** verified (Codex research).

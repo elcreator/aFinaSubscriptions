@@ -7,6 +7,7 @@ use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFinaSubscriptions\Subscriptions\SubscriptionStore;
 use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Time;
+use EvolutionCMS\Support\SiteTimezone;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
@@ -37,11 +38,14 @@ final class Consents
     public const MAX_BACKOFF_MINUTES = 60;
     public const NO_LISTENER = 'no_listener';
 
+    /** `day_zone_from`: the zone was the site's when the consent was given; older rows hold `assumed`. */
+    public const RECORDED = 'recorded';
+
     public function __construct(private Clock $clock)
     {
     }
 
-    public function record(object $subscription, WithdrawalConsent $consent, int $periodDays, string $mode): void
+    public function record(object $subscription, WithdrawalConsent $consent, int $periodDays, string $mode, ?string $buyerCountry = null): void
     {
         $now = Carbon::now();
         DB::table(self::TABLE)->insertOrIgnore([
@@ -53,12 +57,49 @@ final class Consents
             'text_version' => substr($consent->textVersion, 0, 32),
             'period_days' => $periodDays,
             'accepted_at' => $consent->acceptedAt,
+            'day_zone' => self::siteZone(),
+            'day_zone_from' => self::RECORDED,
+            'buyer_country' => $buyerCountry,
             'created_at' => $now,
             'updated_at' => $now,
         ]);
     }
 
-    /** @return array{mode: string, accepted_at: string, text_version: string, period_days: int, order_source: ?string, order_id: ?string}|null */
+    /** The website's time zone, an IANA name. */
+    public static function siteZone(): string
+    {
+        return SiteTimezone::resolve(function_exists('evo') ? evo()->getConfig('site_timezone') : null);
+    }
+
+    /** The buyer's country of a later form of the same open checkout; an unknown one keeps the country known before. */
+    public function buyer(int $subscriptionId, ?string $country): void
+    {
+        if ($country !== null) {
+            DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->update(['buyer_country' => $country, 'updated_at' => Carbon::now()]);
+        }
+    }
+
+    /**
+     * Keeps the later of the end kept and the one counted now, so what the customer was shown is never made shorter.
+     *
+     * @param int|null $kept the end as read with the consent, seconds since 1970 UTC
+     */
+    public function keepEnd(int $subscriptionId, ?int $kept, int $ends): int
+    {
+        if ($kept !== null && $kept >= $ends) {
+            return $kept;
+        }
+
+        DB::table(self::TABLE)->where('subscription_id', $subscriptionId)
+            ->where(static fn ($q) => $q->whereNull('withdrawal_ends_ts')->orWhere('withdrawal_ends_ts', '<', $ends))->update(['withdrawal_ends_ts' => $ends]);
+
+        return $ends;
+    }
+
+    /**
+     * @return array{mode: string, accepted_at: string, text_version: string, period_days: int, order_source: ?string, order_id: ?string,
+     *     day_zone: ?string, day_zone_from: ?string, buyer_country: ?string, withdrawal_ends_ts: ?int}|null
+     */
     public function forSubscription(int $subscriptionId): ?array
     {
         $row = DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->first();
@@ -70,6 +111,10 @@ final class Consents
             'period_days' => (int) $row->period_days,
             'order_source' => $row->order_source === null ? null : (string) $row->order_source,
             'order_id' => $row->order_id === null ? null : (string) $row->order_id,
+            'day_zone' => $row->day_zone,
+            'day_zone_from' => $row->day_zone_from,
+            'buyer_country' => $row->buyer_country,
+            'withdrawal_ends_ts' => $row->withdrawal_ends_ts === null ? null : (int) $row->withdrawal_ends_ts,
         ];
     }
 

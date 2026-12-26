@@ -58,12 +58,26 @@ A checkout needs a `WithdrawalConsent` (LB-SK-CONSUMER-17-10) that is:
 - for the `text_version` currently configured;
 - given at a plausible time: not more than 5 minutes in the future, and not older than 24 hours.
 
-The package stores the mode, the consent time, the text version, the withdrawal period and the plan with the subscription. The consent is linked to the order of the initial (`create`) period, also when a renewal is settled before it.
+The package stores the mode, the consent time and its time zone, the text version, the withdrawal period, the buyer's country and the plan with the subscription. The consent is linked to the order of the initial (`create`) period, also when a renewal is settled before it.
 
 **Window and amount.** `Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow` answers two questions:
 
-- `state($subscriptionId)`: whether the window is open. It runs from the conclusion of the contract, that is the first paid period. Renewals and plan changes open no new window (LB-CJEU-C-565-22). In `content` mode it is never open. A time before the conclusion is not in the window (`before_conclusion`).
+- `state($subscriptionId)`: whether the window is open, its last day (`last_day`) in the time zone it is counted in (`zone`) and the first moment after it (`closes_at`, UTC). It runs from the conclusion of the contract, that is the first paid period. Renewals and plan changes open no new window (LB-CJEU-C-565-22). In `content` mode it is never open. A time before the conclusion is not in the window (`before_conclusion`).
 - `proRata($subscriptionId, $withdrawnAt)`: what the consumer owes for the first period, pro rata temporis (LB-CJEU-C-641-19), and what to refund. It returns null whenever the window is not open at `$withdrawnAt`, including before the conclusion.
+
+**The last day.** The day of the contract does not count, and the window ends with the last hour of the last day (LB-EU-REG-1182-3), in the site's time zone at the consent, which is kept with it.
+
+- A last day that is a Saturday, a Sunday or a public holiday moves on to the next working day (LB-EU-REG-1182-3-4). Holidays count in the seller's country (`withdrawal.seller_country`) and in the buyer's (the country of the address given at the opening): the day must be a working day in both.
+- Slovakia (LB-SK-HOLIDAYS) and Czechia (LB-CZ-HOLIDAYS) are built in. Other countries and single days go into `withdrawal.holidays`.
+- A country without a list, a buyer without a known country or a seller country not set never shortens the window: weekends and the other list still count. The module shows what is missing on every view except Member, and so do `subscriptions.health` (`withdrawal_holidays`) and `php artisan afsub:withdrawals`.
+- An end that `state()` has returned is kept and never made earlier, also when a list, the seller country or the site's time zone changes.
+
+`php artisan afsub:withdrawals` also lists withdrawals to check. It refunds nothing:
+
+- `refused`: the member asked, was refused as `withdrawal_closed`, and the window as counted now was still open. The first such refusal of a subscription is kept in its history (`withdrawal_late`).
+- `canceled` and `possible`: consents older than this rule, whose window was counted as 14 times 24 hours and ended too early. Refusals were not recorded then, so nobody can say from the data who was refused; `canceled` means the subscription was canceled between the two ends.
+
+To accept one, carry out the withdrawal on the member page with the time the customer withdrew.
 
 A manager carries out a declared withdrawal with its pro-rata refund (see [Refunds](manager.md#refunds)). The consumer's withdrawal function of the online interface (LB-SK-CONSUMER-20A) is the site's: it calls `Refunds::requestWithdrawal($subscriptionId, $userId)` for the signed-in member. That files an aFina refund request (`withdrawal`, requested by the `customer`, source `afinasubscriptions`) for the pro-rata rest of the first period, with evidence `withdrawn_at`, the subscription and period ids, the consent mode, text version and time, `immediate_start_requested`, `waiver_acknowledged` (true only for a content-mode waiver, which is refused before a request is filed) and the pro-rata charge; no personal data. A repeat returns the same request. Nothing is refunded and access stays until a manager decides in aFina's Payments tab. An approval whose refund aFina holds ends access (`withdrawn`), records the refund as the period's withdrawal and asks the provider to cancel; the buyer is mailed the decision either way.
 

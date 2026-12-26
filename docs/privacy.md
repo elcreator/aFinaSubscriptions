@@ -47,7 +47,7 @@ Any other subscription is left unchanged and listed for review (see below).
 | `afsub_checkouts` | Deleted, with the same exception | Holds only the open checkout of the user |
 | `afsub_checkout_calls` | Deleted | Provider checkout calls not settled yet; once the provider linked the subscription they no longer matter |
 | `afsub_addresses` | Deleted | The payer's address given at the opening; it is only for the orders of coming periods |
-| `afsub_consents` | `local_user_id` becomes `erased`; a confirmation not sent yet is not sent | The withdrawal consent is evidence for the contract; without the user it names no one |
+| `afsub_consents` | `local_user_id` becomes `erased`; a confirmation not sent yet is not sent | The withdrawal consent is evidence for the contract; without the user it names no one. The buyer's country code and the time zone stay, as the end of the withdrawal period depends on them |
 | `afsub_mails` | Mails not sent yet are deleted; `data` and `error` of the others are cleared | Nothing is mailed after the erasure; an error text may hold a recipient |
 | `afsub_history`, `afsub_refunds`, `afsub_revocations` | An `actor_id` of `member:<id>` becomes `member:erased`; managers' actor ids and their reasons stay | Records of what the shop did; a manager's reason is written by staff and should not name the member |
 | `afsub_refunds.reason`, `afsub_revocations.reason` | Unchanged; each non-empty one is listed for review as `free_text_reason` | Free text written by staff: it may name the member, so the operator reads it and edits it by hand |
