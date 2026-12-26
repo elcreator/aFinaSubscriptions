@@ -19,6 +19,8 @@ final class History
     public const REVOKED = 'revoked';
     /** The member withdrew with nothing left to refund; `to` holds the period. */
     public const WITHDRAWAL = 'withdrawal';
+    /** The member asked to withdraw after the period was over and was refused; the first time only. */
+    public const WITHDRAWAL_LATE = 'withdrawal_late';
 
     /** @return int the id of the entry */
     public function record(int $subscriptionId, string $at, string $kind, ?string $from = null, ?string $to = null, ?string $actorId = null): int

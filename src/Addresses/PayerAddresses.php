@@ -86,11 +86,13 @@ final class PayerAddresses
     /**
      * Stores the address of a checkout, inside its transaction. A later form of the same checkout replaces it, except a
      * complete address with one that lacks something.
+     *
+     * @return bool false when the address kept before stays, so nothing else is to be taken from the one given
      */
-    public function store(int $subscriptionId, ?PostalAddress $given): void
+    public function store(int $subscriptionId, ?PostalAddress $given): bool
     {
         if (!self::supported()) {
-            return;
+            return true;
         }
 
         $address = self::fromPostal($given);
@@ -98,7 +100,7 @@ final class PayerAddresses
         $row = DB::table(self::TABLE)->where('subscription_id', $subscriptionId)->first();
 
         if ($row !== null && $row->address !== null && $missing !== '' && ($address === [] || $row->missing === '')) {
-            return;
+            return false;
         }
 
         $now = Carbon::now();
@@ -110,6 +112,8 @@ final class PayerAddresses
         } else {
             DB::table(self::TABLE)->where('id', $row->id)->update($values);
         }
+
+        return true;
     }
 
     /** @return array<string, string>|null the address given at the opening, complete or not */
@@ -198,6 +202,12 @@ final class PayerAddresses
 
         return ['required' => $this->required(), 'newest' => $rows->count(), 'incomplete' => $rows->filter()->count(),
             'missing' => array_replace(array_intersect_key(array_flip(AddressCheck::FIELDS), $counts), $counts)];
+    }
+
+    /** The country code of an address, null when it names none for sure. */
+    public static function country(?PostalAddress $address): ?string
+    {
+        return $address?->country ?? (class_exists(Countries::class) ? Countries::fromProfile($address?->countryText) : null);
     }
 
     /** @return array<string, string> */

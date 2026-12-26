@@ -134,7 +134,7 @@ final class Refunds
             throw new SubscriptionRefused('not_found');
         }
 
-        $key = 'withdrawal:' . $row->uuid;
+        $key = self::withdrawalKey((string) $row->uuid);
         // A repeat returns the request filed first: its amount, counted from an earlier time, would differ now.
         $filed = ($this->requests)()->findByKey(RefundEvents::SOURCE, $key);
 
@@ -153,6 +153,10 @@ final class Refunds
 
         if (($state['mode'] ?? null) === 'content') {
             throw new SubscriptionRefused('withdrawal_waived');
+        }
+
+        if (($state['reason'] ?? null) === 'expired') {
+            $this->recordLate((int) $row->id, $withdrawnAt, $userId);
         }
 
         $due = $this->window->proRata($subscriptionId, $withdrawnAt) ?? throw new SubscriptionRefused('withdrawal_closed');
@@ -192,6 +196,20 @@ final class Refunds
         }
 
         return ['request_id' => $request->id, 'status' => $request->status, 'amount_minor' => $request->amountMinor, 'currency' => $request->currency];
+    }
+
+    /** The kernel's key of the member's withdrawal request. */
+    public static function withdrawalKey(string $subscriptionUuid): string
+    {
+        return 'withdrawal:' . $subscriptionUuid;
+    }
+
+    /** Kept so that a refusal a later holiday list would not have made can be found (WithdrawalReview). */
+    private function recordLate(int $subscriptionId, string $at, int $userId): void
+    {
+        if ($this->history !== null && !DB::table(History::TABLE)->where('subscription_id', $subscriptionId)->where('kind', History::WITHDRAWAL_LATE)->exists()) {
+            $this->history->record($subscriptionId, $at, History::WITHDRAWAL_LATE, null, null, 'member:' . $userId);
+        }
     }
 
     /** @return array{request_id: null, status: string, amount_minor: int, currency: string, withdrawn_at: string} */

@@ -16,6 +16,7 @@ use Elcreator\aFina\Finance\Subscriptions\RecurringPayments;
 use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFinaSubscriptions\Console\TickCommand;
+use Elcreator\aFinaSubscriptions\Console\WithdrawalsCommand;
 use Elcreator\aFinaSubscriptions\Delivery\KernelEventsSubscriber;
 use Elcreator\aFinaSubscriptions\Delivery\RefundEventsSubscriber;
 use Elcreator\aFinaSubscriptions\History\History;
@@ -47,6 +48,8 @@ use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Outbox;
 use Elcreator\aFinaSubscriptions\Support\SystemClock;
 use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
+use Elcreator\aFinaSubscriptions\Withdrawal\Holidays;
+use Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalReview;
 use Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow;
 use EvolutionCMS\ServiceProvider;
 use Illuminate\Contracts\Container\Container;
@@ -81,7 +84,10 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
 
         $this->app->singleton(SubscriptionStore::class);
         $this->app->singleton(Consents::class);
+        $this->app->singleton(Holidays::class, static fn ($app) => new Holidays($app->make(Settings::class)->sellerCountry, $app->make(Settings::class)->holidays));
         $this->app->singleton(WithdrawalWindow::class);
+        $this->app->singleton(WithdrawalReview::class, static fn ($app) => new WithdrawalReview($app->make(WithdrawalWindow::class), $app->make(Holidays::class),
+            $app->make(Settings::class), $app->make(Clock::class), static fn () => $app->make(RefundRequests::class)));
         $this->app->singleton(Members::class);
         $this->app->singleton(Checkouts::class);
         $this->app->singleton(History::class);
@@ -170,6 +176,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             static fn () => $app->make(Recipients::class),
             $app->make(Revocations::class),
             $app->make(PayerAddresses::class),
+            $app->make(WithdrawalReview::class),
         ));
         $this->app->singleton(Ticker::class, static fn ($app) => new Ticker(
             $app->make(StateApplier::class),
@@ -211,7 +218,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
         if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.manager.enabled', true) && method_exists($this->app, 'registerRoutingModule')) {
             $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', self::MODULE_ICON);
         }
-        $this->commands([TickCommand::class]);
+        $this->commands([TickCommand::class, WithdrawalsCommand::class]);
 
         if (class_exists(Schedules::class)) {
             Schedules::everyMinute($this->app, TickCommand::NAME);

@@ -37,6 +37,8 @@ final readonly class Settings
         public string $accountUrl = '',
         public string $operatorEmail = '',
         public string $managerUrl = '',
+        public ?string $sellerCountry = null,
+        public array $holidays = [],
     ) {
     }
 
@@ -63,6 +65,7 @@ final readonly class Settings
         $account = trim((string) ($config['mails']['account_url'] ?? ''));
         $operator = trim((string) ($config['mails']['operator_email'] ?? ''));
         $manager = trim((string) ($config['mails']['manager_url'] ?? ''));
+        $seller = strtoupper(trim((string) ($config['withdrawal']['seller_country'] ?? '')));
 
         return new self(
             enabled: (bool) ($config['enabled'] ?? true),
@@ -91,6 +94,8 @@ final readonly class Settings
             accountUrl: preg_match('#^https?://#i', $account) ? substr($account, 0, 255) : '',
             operatorEmail: filter_var($operator, FILTER_VALIDATE_EMAIL) ? $operator : '',
             managerUrl: preg_match('#^https?://#i', $manager) ? rtrim(substr($manager, 0, 255), '/') . '/' : '',
+            sellerCountry: preg_match('/^[A-Z]{2}$/D', $seller) ? $seller : null,
+            holidays: (array) ($config['withdrawal']['holidays'] ?? []),
         );
     }
 

@@ -45,6 +45,17 @@ final class Ui
         return $time === null || $time === '' ? '—' : substr($time, 0, 10) . ' ' . substr($time, 11, 5);
     }
 
+    /**
+     * The last minute of the withdrawal window, in the zone it is counted in.
+     *
+     * @param array{closes_at: ?string, zone: string} $window
+     */
+    public function until(array $window): string
+    {
+        return $window['closes_at'] === null ? '—' : (new \DateTimeImmutable($window['closes_at']))->modify('-1 minute')
+            ->setTimezone(new \DateTimeZone($window['zone']))->format('Y-m-d H:i') . ' (' . $window['zone'] . ')';
+    }
+
     /** A refusal code (`code` or `code:provider code`) as a message. */
     public function failure(string $failure): string
     {

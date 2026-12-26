@@ -13,7 +13,7 @@ Put the settings under `cms.settings.aFinaSubscriptions`; `config/aFinaSubscript
         'price_refs' => ['live' => '...', 'test' => '...']],
 ],
 'connections' => ['live' => '<aFina connection id>', 'test' => '<aFina connection id>'],
-'tax' => ['rate_bp' => 2300],                 // e.g. 23 % (LB-SK-VAT-27-1); prices include it
+'tax' => ['rate_bp' => 2300],                 // your rate, e.g. 23 % in Slovakia (LB-SK-VAT-27-1); prices include it
 'withdrawal' => ['period_days' => 14, 'text_version' => '2026-12'],  // LB-EU-CRD-9-1, LB-SK-CONSUMER-20-1
 ```
 
@@ -78,10 +78,34 @@ See [Commands and withdrawal](commands.md) and [Legal basis](legal-basis.md).
 | --- | --- | --- |
 | `withdrawal.subscription_mode` | `service` or `content`, `service` | `service`: pro-rata refund within the period. `content`: the box waives the right once access starts. |
 | `withdrawal.period_days` | int 0-365, `14` | Days of the withdrawal period. |
+| `withdrawal.seller_country` | two letters or null, `null` | The seller's country. Its public holidays extend the withdrawal period, as the buyer's do. No country is assumed. Null: not set, and the module warns. |
+| `withdrawal.holidays` | list of days per country, `[]` | Public holidays added to the built-in lists of `SK` and `CZ`: `MM-DD` every year, `YYYY-MM-DD` once, `easter-2` or `easter+1` by Easter Sunday, e.g. `['AT' => ['01-06', 'easter+39', '2027-10-26']]`. They only add days. See [Public holidays of your country](#public-holidays-of-your-country). |
 | `withdrawal.text_version` | string up to 32, `'1'` | Version of the checkout text. A checkout with another version is refused. |
-| `withdrawal.retention_years` | int 1-10, `3` | Years consent evidence is kept after the subscription ended. |
+| `withdrawal.retention_years` | int 1-10, `3` | Years consent evidence is kept after the subscription ended. The default is the general limitation period in Slovakia (LB-SK-CIVIL-101); set the one of your country. |
 | `tax.rate_bp` | int or null, `null` | Tax rate of the period orders in basis points (2300 = 23 %). Plan prices include it. |
 | `tax.code` | string up to 32 or null, `null` | Tax code of the period orders. |
+
+#### Public holidays of your country
+
+The package works for a seller in any country. Lists for Slovakia (`SK`) and Czechia (`CZ`) are built in; for any other country, add its list:
+
+```php
+'withdrawal' => [
+    // ... the other keys of the section: it replaces the default section as a whole
+    'seller_country' => 'AT',
+    'holidays' => [
+        'AT' => ['01-01', '01-06', 'easter+1', '05-01', 'easter+39', '10-26' /* ... every other public holiday */],
+    ],
+],
+```
+
+1. Set `seller_country` to your two-letter ISO 3166-1 code.
+2. Add **every** public holiday under the same code, from an official source. The module cannot tell a complete list from a partial one: one day in a year is enough for the country to count as listed.
+3. Write a day of a fixed date as `MM-DD` and one that follows Easter Sunday of the Gregorian calendar as `easter+N` or `easter-N`. Write any other movable day, such as "the first Monday of May" or a substitute day, as `YYYY-MM-DD`, and add it again for each year.
+4. Add the countries of your buyers the same way: the module names those without a list.
+5. Run `php artisan afsub:withdrawals` to see the dates of this year and the next one, and what is still missing.
+
+Saturdays and Sundays always count as days off and need no entry. The defaults follow EU consumer law. If your law differs, set `period_days` and `retention_years` to it.
 
 ### Orders
 

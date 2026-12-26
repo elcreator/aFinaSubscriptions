@@ -64,15 +64,25 @@ return [
         'subscription_mode' => 'service',
         // LB-EU-CRD-9-1, LB-SK-CONSUMER-20-1
         'period_days' => 14,
+        // A last day that is a Saturday, a Sunday or a public holiday in the seller's or the buyer's country moves on to
+        // the next working day in both (LB-EU-REG-1182-3-4). The seller's country as two letters, e.g. 'AT'. Null: not
+        // set, only weekends and the buyer's holidays count, and the module warns.
+        'seller_country' => null,
+        // Public holidays by country, added to the built-in lists of SK and CZ (LB-SK-HOLIDAYS, LB-CZ-HOLIDAYS):
+        // 'MM-DD' every year, 'YYYY-MM-DD' once, 'easter-2' or 'easter+1' by Easter Sunday. Example:
+        // 'AT' => ['01-01', '01-06', 'easter+1', '05-01', '2027-05-06'],
+        // List every holiday of your country: see docs/configuration.md.
+        'holidays' => [],
         'text_version' => '1',
-        // Years consent evidence is kept after the subscription ended, then purged by afsub:tick: the general
-        // limitation period (LB-SK-CIVIL-101), minimal data (LB-EU-GDPR-5-1-CE). Accounting documents are the
-        // shop's orders, kept by the shop (LB-SK-ACCOUNTING-35-3-C).
+        // Years consent evidence is kept after the subscription ended, then purged by afsub:tick. 3 is the
+        // general limitation period in Slovakia (LB-SK-CIVIL-101): set the one of your country. Only
+        // minimal data is kept (LB-EU-GDPR-5-1-CE). Accounting documents are the shop's orders, kept by the
+        // shop (LB-SK-ACCOUNTING-35-3-C).
         'retention_years' => 3,
     ],
 
-    // Tax of the period orders: the rate in basis points (2300 = 23 %, SK basic rate: LB-SK-VAT-27-1), null for
-    // none. Plan prices include it.
+    // Tax of the period orders: the rate in basis points (2300 = 23 %, e.g. the basic rate in Slovakia:
+    // LB-SK-VAT-27-1), null for none. Plan prices include it.
     'tax' => [
         'rate_bp' => null,
         'code' => null,

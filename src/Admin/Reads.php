@@ -21,6 +21,7 @@ use Elcreator\aFinaSubscriptions\Support\Clock;
 use Elcreator\aFinaSubscriptions\Support\Mask;
 use Elcreator\aFinaSubscriptions\Support\Time;
 use Elcreator\aFinaSubscriptions\Withdrawal\Consents;
+use Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalReview;
 use Elcreator\aFinaSubscriptions\Withdrawal\WithdrawalWindow;
 use Illuminate\Support\Facades\DB;
 
@@ -52,6 +53,7 @@ final class Reads
         private \Closure $recipients,
         private ?Revocations $revocations = null,
         private ?PayerAddresses $addresses = null,
+        private ?WithdrawalReview $withdrawals = null,
     ) {
     }
 
@@ -173,7 +175,7 @@ final class Reads
             'mails' => $mails,
             'consent' => $consent === null ? null : ['mode' => $consent['mode'], 'accepted_at' => $consent['accepted_at'], 'text_version' => $consent['text_version'],
                 'period_days' => $consent['period_days']],
-            'withdrawal' => $this->window->state($subscriptionId),
+            'withdrawal' => $this->window->state($subscriptionId, null, false),
             'revocations' => array_map(static fn ($r) => ['id' => (string) $r->uuid, 'period_id' => (string) $periods->firstWhere('id', $r->period_id)?->uuid,
                 'kind' => (string) $r->kind, 'source' => (string) $r->source, 'refunded_minor' => (int) $r->refunded_minor,
                 'currency' => (string) $periods->firstWhere('id', $r->period_id)?->currency, 'proposed' => (int) $r->proposed,
@@ -221,7 +223,18 @@ final class Reads
                 ->orderBy('erasure_requested_at')->orderBy('id')->limit(self::PAGE_SIZE)->get()->all()),
             'reason_reviews' => $this->reasonReviews(false, $environment, $reasonsPage),
             'payer_addresses' => $this->payerAddresses($environment),
+            'withdrawal_holidays' => $this->withdrawalHolidays($environment),
         ];
+    }
+
+    /**
+     * Public holiday lists missing for the withdrawal periods that may still run (WithdrawalReview::holidays()).
+     *
+     * @return array{seller_country: ?string, missing_lists: list<string>, unknown_buyers: int, invalid: list<string>}|null
+     */
+    public function withdrawalHolidays(?string $environment = null): ?array
+    {
+        return $this->withdrawals?->holidays($environment);
     }
 
     /**

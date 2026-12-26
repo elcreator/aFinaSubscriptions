@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
     $this->app = afsubBoot();
+    AfsubTestCore::$config['site_timezone'] = 'Europe/Bratislava';
 });
 
 function afsubWindow(): WithdrawalWindow
@@ -24,10 +25,10 @@ it('opens the service-mode window at the conclusion of the contract for the reco
     afsubWebhook('evt_in_1', 'invoice.paid', afsubInvoice('in_1', $uuid));
     afsubDeliver();
 
-    expect(afsubWindow()->state($uuid))->toBe(['mode' => 'service', 'concluded_at' => AFSUB_PERIOD_START, 'closes_at' => '2026-12-20T09:59:00.000Z',
-        'open' => true, 'reason' => 'open'])
-        ->and(afsubWindow()->state($uuid, '2026-12-20T09:58:59.999Z')['open'])->toBeTrue()
-        ->and(afsubWindow()->state($uuid, '2026-12-20T09:59:00.000Z'))->toMatchArray(['open' => false, 'reason' => 'expired'])
+    expect(afsubWindow()->state($uuid))->toBe(['mode' => 'service', 'concluded_at' => AFSUB_PERIOD_START, 'closes_at' => '2026-12-21T23:00:00.000Z',
+        'last_day' => '2026-12-21', 'zone' => 'Europe/Bratislava', 'open' => true, 'reason' => 'open'])
+        ->and(afsubWindow()->state($uuid, '2026-12-21T22:59:59.999Z')['open'])->toBeTrue()
+        ->and(afsubWindow()->state($uuid, '2026-12-21T23:00:00.000Z'))->toMatchArray(['open' => false, 'reason' => 'expired'])
         ->and(DB::table('afsub_consents')->value('mode'))->toBe('service')
         ->and(afsubWindow()->state('00000000-0000-0000-0000-000000000000'))->toBeNull();
 });
@@ -43,7 +44,7 @@ it('works out what the consumer owes for the first period pro rata temporis, and
         ->and(afsubWindow()->proRata($uuid, AFSUB_PERIOD_START))->toMatchArray(['charge_minor' => 0, 'refund_minor' => 690])
         ->and(afsubWindow()->proRata($uuid, '2026-12-06T09:00:00.000Z'))->toBeNull()
         ->and(afsubWindow()->state($uuid, '2026-12-06T09:58:59.999Z'))->toMatchArray(['open' => false, 'reason' => 'before_conclusion'])
-        ->and(afsubWindow()->proRata($uuid, '2026-12-20T09:59:00.000Z'))->toBeNull()
+        ->and(afsubWindow()->proRata($uuid, '2026-12-21T23:00:00.000Z'))->toBeNull()
         ->and(afsubWindow()->proRata($uuid, 'yesterday'))->toBeNull();
 });
 
@@ -58,7 +59,7 @@ it('opens no new window on a renewal or a plan change', function () {
     afsubDeliver();
 
     expect(DB::table('afsub_periods')->where('status', 'allocated')->count())->toBe(3)
-        ->and(afsubWindow()->state($uuid))->toMatchArray(['concluded_at' => AFSUB_PERIOD_START, 'closes_at' => '2026-12-20T09:59:00.000Z',
+        ->and(afsubWindow()->state($uuid))->toMatchArray(['concluded_at' => AFSUB_PERIOD_START, 'closes_at' => '2026-12-21T23:00:00.000Z',
             'open' => false, 'reason' => 'expired'])
         ->and(afsubWindow()->proRata($uuid, '2027-01-07T09:59:00.000Z'))->toBeNull();
 });
