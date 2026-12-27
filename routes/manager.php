@@ -15,3 +15,7 @@ Route::post('/withdraw', [ModuleController::class, 'withdraw'])->name('afsub.man
 Route::post('/retry', [ModuleController::class, 'retry'])->name('afsub.manager.retry');
 Route::post('/revoke', [ModuleController::class, 'revoke'])->name('afsub.manager.revoke');
 Route::post('/clear-reason', [ModuleController::class, 'clearReason'])->name('afsub.manager.clear_reason');
+
+// A refused form is answered on its own POST address, which the manager keeps in the browser's address. Reloading it
+// opens the module again, and changes nothing.
+Route::get('/{action}', [ModuleController::class, 'reload'])->where('action', 'refund|withdraw|retry|revoke|clear-reason')->name('afsub.manager.reload');

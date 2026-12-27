@@ -391,3 +391,18 @@ it('warns about missing holiday lists on every view except Member, and shows the
         ->and($member)->not->toContain($warning)->toContain('runs until 2026-12-21 23:59 (Europe/Bratislava)')
         ->and(afsubGet([])->getContent())->not->toContain($warning);
 });
+
+it('opens the module when the address of a form is reloaded, for every form', function () {
+    $routes = (string) file_get_contents(dirname(__DIR__, 2) . '/routes/manager.php');
+    preg_match_all("~Route::post\\('/([^']+)'~", $routes, $forms);
+    preg_match("~where\\('action', '([^']+)'\\)~", $routes, $reloaded);
+
+    expect($forms[1])->not->toBeEmpty()->and(explode('|', $reloaded[1]))->toEqualCanonicalizing($forms[1]);
+
+    foreach ($forms[1] as $form) {
+        $answer = (new ModuleController())->reload(Request::create('/manager/'), $form);
+
+        expect($answer->getStatusCode())->toBe(303)
+            ->and($answer->headers->get('Location'))->toEndWith($form === 'clear-reason' ? '?tab=reasons' : md5('aFinaSubscriptions'));
+    }
+});
