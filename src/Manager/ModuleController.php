@@ -79,6 +79,12 @@ final class ModuleController
         return new RedirectResponse(self::moduleUrl($request) . '?' . http_build_query(['member' => $id, 'notice' => 'revoked']), 303, ['Cache-Control' => 'no-store']);
     }
 
+    /** The address of a form, opened as a page. */
+    public function reload(Request $request, string $action): Response
+    {
+        return new RedirectResponse(self::moduleUrl($request) . ($action === 'clear-reason' ? '?tab=reasons' : ''), 303, ['Cache-Control' => 'no-store']);
+    }
+
     /** Blanks a free-text reason an erasure marked for review, once the operator has checked it. */
     public function clearReason(Request $request): Response
     {
