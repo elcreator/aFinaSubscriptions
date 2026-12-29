@@ -178,14 +178,14 @@ it('keeps the consent confirmation and its outbox pending until it is sent, with
         ->and(afsubMailLog()[1])->toMatchObject(['kind' => 'consent', 'outcome' => 'sent', 'source' => $period->order_source, 'local_type' => $period->order_type, 'local_id' => $period->order_id]);
 })->with(['the answer got lost' => [['.' => '']], 'refused' => [['RCPT' => "550 no\r\n"]]])->skip($noPackageMails, AFSUB_OLD_KERNEL);
 
-it('sends the consent confirmation without an order when the type of the order is not known', function () {
+it('sends the consent confirmation without an order when the order is not known for sure', function (array $order) {
     aFinaSubscriptionsServiceProvider::listenForConsents($this->app);
-    afsubAfterSql('insert or ignore into "afsub_mails"', static fn () => DB::table('afsub_consents')->update(['order_source' => 'shop-of-the-site']));
+    afsubAfterSql('insert or ignore into "afsub_mails"', static fn () => DB::table('afsub_consents')->update($order));
     afsubActive();
 
     expect(afsubMailLog())->toHaveCount(1)
         ->and(afsubMailLog()[0])->toMatchObject(['kind' => 'consent', 'outcome' => 'sent', 'source' => null, 'local_id' => null]);
-})->skip($noPackageMails, AFSUB_OLD_KERNEL);
+})->with(['another writer' => [['order_source' => 'shop-of-the-site']], 'a malformed id' => [['order_id' => '']]])->skip($noPackageMails, AFSUB_OLD_KERNEL);
 
 it('keeps a mail sent when aFina cannot record it', function () {
     Schema::drop('afina_package_mails');
@@ -290,6 +290,22 @@ it('sends the consent once when the outbox and a tick meet', function (bool $tic
         ->and(afsubMailLog())->toHaveCount(1)
         ->and(DB::table('afsub_mails')->where('kind', 'consent')->pluck('status')->all())->toBe(['sent']);
 })->with(['the tick claimed it' => true, 'the outbox claimed it' => false])->skip($noPackageMails, AFSUB_OLD_KERNEL);
+
+it('sends and records nothing for a claimed mail whose subscription is erased before it goes out', function () {
+    afsubActive();
+    afsubAt('2027-01-06 10:00:00');
+    afsubWebhook('evt_sub_2', 'subscription.deleted', afsubState((string) DB::table('afsub_subscriptions')->value('uuid'), ['status' => 'canceled',
+        'canceled_at' => AFSUB_PERIOD_END, 'occurred_at' => '2027-01-06T09:59:30.000Z']));
+    afsubDeliver();
+    $this->app->make(Mails::class)->queue((int) DB::table('afsub_subscriptions')->value('id'), Mails::CONSENT, 'consent');
+    afsubAfterSql(AFSUB_CLAIM, static fn () => afsubEraseMember());
+
+    expect(afsubDeliverMails())->toBe(0)
+        ->and(DB::table('afsub_subscriptions')->value('erased_at'))->not->toBeNull()
+        ->and(DB::table('afsub_mails')->count())->toBe(0)
+        ->and($this->cms->smtp->received)->toBe([])
+        ->and(afsubMailLog())->toBe([]);
+})->skip($noPackageMails, AFSUB_OLD_KERNEL);
 
 it('removes the address of an erased member from the records of aFina, named by the user id only', function () {
     afsubCancelMail();

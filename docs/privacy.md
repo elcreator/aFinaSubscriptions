@@ -77,12 +77,14 @@ as `erased`, and a paid invoice is recorded as an unlinked period that grants no
 ### The address in aFina's records of mails
 
 An aFina with `PackageMails` keeps a record of each mail it sent for this package (`afina_package_mails`), with the
-member's address masked and as a keyed hash, but no user id. aFina finds these records by the e-mail address only, so
-its own `find`, `export` and `erase` miss them when the subject is named by the user id alone.
+member's address masked and as a keyed hash, but no user id. aFina finds these records by the e-mail address, and the
+consent confirmation also by its order, so its own `find`, `export` and `erase` miss them when the subject is named by
+the user id alone.
 
 An erasure answered by this package removes the address itself: it takes the present e-mail of the web user and calls
 `PackageMails::forget()`, before its own transaction and again after it, for a mail that was going out meanwhile. This
-covers the records of all packages, and also a member whose subscription is left for review. If aFina cannot look for
+covers the records of all packages, and also a member whose subscription is left for review; a mail such
+a member gets later is recorded with the address again, until the erasure is repeated. If aFina cannot look for
 the address, the package reports a failure and has erased nothing; repeat the erasure.
 
 **Name the e-mail address too** (`--user=42 --email=...`):
