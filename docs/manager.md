@@ -83,6 +83,6 @@ The first that applies:
 
 1. **A mailer of the site.** A site that binds its own `Elcreator\aFinaSubscriptions\Mail\Mailer` in the container gets every mail as plain text: `send($to, $subject, $body)`. aFina neither sends nor records it.
 2. **Through aFina**, when it has `BuyerMail\PackageMails` (later than 0.1.92). Each attempt is listed on aFina's E-mail tab with a masked address and the number of the row in `afsub_mails`, never with the text; the two operator mails are marked as such. The consent confirmation also names its order. aFina holds no mail back: when and how often is decided here. A mailer class the site put in place of EVO's own (`MODxMailer`) is not used; bind the package's `Mailer` instead.
-3. **`evo()->sendmail()`**, with an older aFina. An accepted mail is kept out of the EVO Event Log. EVO still logs a mail that could not be sent, with its text and address.
+3. **`evo()->sendmail()`**, with an older aFina. An accepted mail is kept out of the EVO Event Log.
 
 In 2 and 3 the mail is HTML made from the language lines `mail_*`, which stay plain text: everything is escaped, an empty line starts a paragraph and an http(s) address becomes a link. Through aFina it has a plain-text part too.
