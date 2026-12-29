@@ -34,8 +34,15 @@ final class SubjectListener
 
         $data = ($this->data)();
         $found = $data->find($userId);
+        // Anything but an explicit false is a dry run: an erase never happens by omission.
+        $dryRun = ($payload['dry_run'] ?? true) !== false;
 
         if ($found === []) {
+            // An erasure that failed after it unlinked the rows is finished by repeating it.
+            if ($action === 'erase' && !$dryRun) {
+                $data->forgetMails($userId);
+            }
+
             return null;
         }
 
@@ -44,9 +51,6 @@ final class SubjectListener
         if (($review = $data->review($userId)) !== []) {
             $answer['needs_review'] = $review;
         }
-
-        // Anything but an explicit false is a dry run: an erase never happens by omission.
-        $dryRun = ($payload['dry_run'] ?? true) !== false;
 
         if ($action === 'export' && !$dryRun) {
             $answer['exported'] = $data->export($userId);

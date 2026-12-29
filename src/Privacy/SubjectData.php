@@ -124,7 +124,7 @@ final class SubjectData
         $erasureId = $erasureId === null || trim($erasureId) === '' ? null : mb_substr(trim($erasureId), 0, 64);
 
         // First too: when it fails, nothing was erased yet and the erasure can be repeated.
-        $forgotten = $this->forgetMails !== null ? ($this->forgetMails)($userId) : 0;
+        $forgotten = $this->forgetMails($userId);
 
         // Provider calls run outside transactions; what they leave payable is still decided under the locks below.
         if ($this->expireCheckouts !== null) {
@@ -187,9 +187,15 @@ final class SubjectData
         }, 3);
 
         // Again for a mail that was going out meanwhile: the transaction waited for it.
-        $forgotten += $this->forgetMails !== null ? ($this->forgetMails)($userId) : 0;
+        $forgotten += $this->forgetMails($userId);
 
         return ['erased' => $result['erased'] + $forgotten] + $result;
+    }
+
+    /** Removes the user's address from aFina's records of sent mails. @return int records changed */
+    public function forgetMails(string $userId): int
+    {
+        return $this->forgetMails === null ? 0 : ($this->forgetMails)($userId);
     }
 
     /**

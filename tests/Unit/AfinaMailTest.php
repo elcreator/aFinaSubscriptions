@@ -340,6 +340,21 @@ it('erases nothing when aFina cannot look for the address, so the erasure can be
         ->and(afsubRow($uuid)->erasure_requested_at)->toBeNull();
 })->skip($noPackageMails, AFSUB_OLD_KERNEL);
 
+it('finishes the records of mails when an erasure is repeated that failed at its end', function () {
+    afsubCancelMail();
+    afsubDeliverMails();
+    $row = (array) afsubMailLog()[0];
+    // As after the transaction of the erasure: the user is unlinked, and a mail that went out meanwhile left its record.
+    DB::table('afsub_subscriptions')->update(['local_user_id' => '0', 'erased_at' => '2026-12-10 10:00:00']);
+    DB::table('afsub_members')->delete();
+    DB::table('afsub_checkouts')->delete();
+    expect($row['address_hash'])->not->toBeNull()->and(Container::getInstance()->make(Elcreator\aFinaSubscriptions\Privacy\SubjectData::class)->find('42'))->toBe([]);
+
+    afsubEraseMember();
+
+    expect(afsubMailLog()[0])->toMatchObject(['address_masked' => null, 'address_hash' => null]);
+})->skip($noPackageMails, AFSUB_OLD_KERNEL);
+
 it('has a label for every kind, and tells the operator\'s apart', function () {
     $lang = require afsubPath('lang/en/global.php');
     $kinds = array_filter((new ReflectionClass(Mails::class))->getConstants(), static fn ($v, $k) => is_string($v) && isset($lang['ui_mail_' . $v]), ARRAY_FILTER_USE_BOTH);

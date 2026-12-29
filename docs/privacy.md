@@ -85,7 +85,7 @@ An erasure answered by this package removes the address itself: it takes the pre
 `PackageMails::forget()`, before its own transaction and again after it, for a mail that was going out meanwhile. This
 covers the records of all packages, and also a member whose subscription is left for review; a mail such
 a member gets later is recorded with the address again, until the erasure is repeated. If aFina cannot look for
-the address, the package reports a failure and has erased nothing; repeat the erasure.
+the address, the package reports a failure; repeat the erasure. That also finishes one that failed after the member was unlinked.
 
 **Name the e-mail address too** (`--user=42 --email=...`):
 
