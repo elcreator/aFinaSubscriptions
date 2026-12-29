@@ -45,8 +45,11 @@ final class SubjectData
     /** Local refund statuses whose kernel refund may still change. */
     private const REFUND_OPEN_STATUSES = [Refunds::INTENT, 'requested', 'pending', 'unknown'];
 
-    /** @param (\Closure(string, string): void)|null $expireCheckouts expires the user's payable checkout sessions at the provider, given the user and actor */
-    public function __construct(private Clock $clock, private ?\Closure $expireCheckouts = null)
+    /**
+     * @param (\Closure(string, string): void)|null $expireCheckouts expires the user's payable checkout sessions at the provider, given the user and actor
+     * @param (\Closure(string): int)|null $forgetMails removes the user's address from aFina's records of sent mails and tells how many it changed
+     */
+    public function __construct(private Clock $clock, private ?\Closure $expireCheckouts = null, private ?\Closure $forgetMails = null)
     {
     }
 
@@ -120,6 +123,9 @@ final class SubjectData
 
         $erasureId = $erasureId === null || trim($erasureId) === '' ? null : mb_substr(trim($erasureId), 0, 64);
 
+        // First too: when it fails, nothing was erased yet and the erasure can be repeated.
+        $forgotten = $this->forgetMails($userId);
+
         // Provider calls run outside transactions; what they leave payable is still decided under the locks below.
         if ($this->expireCheckouts !== null) {
             try {
@@ -129,7 +135,7 @@ final class SubjectData
             }
         }
 
-        return DB::transaction(function () use ($userId, $erasureId): array {
+        $result = DB::transaction(function () use ($userId, $erasureId): array {
             $now = $this->clock->now();
             $erasable = [];
             $review = [];
@@ -179,6 +185,17 @@ final class SubjectData
 
             return ['erased' => $count, 'needs_review' => [...$review, ...$text]];
         }, 3);
+
+        // Again for a mail that was going out meanwhile: the transaction waited for it.
+        $forgotten += $this->forgetMails($userId);
+
+        return ['erased' => $result['erased'] + $forgotten] + $result;
+    }
+
+    /** Removes the user's address from aFina's records of sent mails. @return int records changed */
+    public function forgetMails(string $userId): int
+    {
+        return $this->forgetMails === null ? 0 : ($this->forgetMails)($userId);
     }
 
     /**

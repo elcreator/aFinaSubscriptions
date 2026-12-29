@@ -3,6 +3,7 @@
 namespace Elcreator\aFinaSubscriptions;
 
 use Elcreator\aFina\Addresses\AddressRule;
+use Elcreator\aFina\BuyerMail\PackageMails;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFinaSubscriptions\Addresses\PayerAddresses;
 use Elcreator\aFinaSubscriptions\Admin\Reads;
@@ -24,6 +25,7 @@ use Elcreator\aFinaSubscriptions\Mail\EvoMailer;
 use Elcreator\aFinaSubscriptions\Mail\EvoRecipients;
 use Elcreator\aFinaSubscriptions\Mail\Mailer;
 use Elcreator\aFinaSubscriptions\Mail\Mails;
+use Elcreator\aFinaSubscriptions\Mail\PackageMailer;
 use Elcreator\aFinaSubscriptions\Mail\Recipients;
 use Elcreator\aFinaSubscriptions\Members\Members;
 use Elcreator\aFinaSubscriptions\Orders\PeriodOrders;
@@ -96,7 +98,8 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
         // Stored subscriptions stay subject to export and erasure even while the package is switched off.
         if ($this->app->bound('events')) {
             $this->app->make('events')->listen(SubjectListener::EVENT, new SubjectListener(fn (): SubjectData => new SubjectData($this->app->make(Clock::class),
-                fn (string $userId, string $actor) => $this->app->make(Subscriptions::class)->expireCheckouts($userId, $actor))));
+                fn (string $userId, string $actor) => $this->app->make(Subscriptions::class)->expireCheckouts($userId, $actor),
+                fn (string $userId): int => self::forgetMails($this->app, $userId))));
         }
 
         if (!$this->app->bound(Mailer::class)) {
@@ -109,7 +112,9 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
 
         $this->app->singleton(Mails::class, static fn ($app) => new Mails($app->make(SubscriptionStore::class), $app->make(PlanCatalog::class),
             $app->make(Consents::class), $app->make(Settings::class), $app->make(Clock::class), static fn () => $app->make(Mailer::class),
-            static fn () => $app->make(Recipients::class)));
+            static fn () => $app->make(Recipients::class),
+            // Bound by an aFina that sends the mails of packages.
+            static fn (): ?PackageMailer => $app->bound(PackageMails::class) ? new PackageMailer($app->make(PackageMails::class)) : null));
 
         if (!$this->app->bound(PeriodOrders::class)) {
             $this->app->singleton(PeriodOrders::class, static fn ($app) => self::orders($app));
@@ -254,6 +259,23 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
         $app->make('events')->listen(Consents::RECORDED_EVENT, static function (array $confirmation) use ($app): void {
             $app->make(Mails::class)->consentRecorded($confirmation);
         });
+    }
+
+    /**
+     * Removes the member's address from aFina's records of sent mails. aFina finds them by the address only, and an erasure
+     * by user id does not name it.
+     *
+     * @return int records changed
+     */
+    private static function forgetMails(Container $app, string $userId): int
+    {
+        if (!$app->bound(PackageMails::class) || !$app->make(PackageMails::class)->installed()) {
+            return 0;
+        }
+
+        $addresses = array_map(static fn (string $environment): ?string => $app->make(Recipients::class)->email($environment, $userId), ['live', 'test']);
+
+        return array_sum(array_map(static fn (string $address): int => $app->make(PackageMails::class)->forget($address), array_unique(array_filter($addresses))));
     }
 
     /** The order writer: sCommerce when configured or available (PHP 8.4), else period records of this package. */

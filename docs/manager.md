@@ -57,7 +57,7 @@ Known limits (fail-closed on purpose):
 
 ## Mails
 
-The package mails members through the site's mail settings (`evo()->sendmail()`), to the e-mail of the web user. Each mail goes out once per subscription and occasion (`afsub_mails`):
+The package mails members with the site's mail settings, to the e-mail of the web user. Each mail goes out once per subscription and occasion (`afsub_mails`):
 
 | mail | when | once per |
 |---|---|---|
@@ -71,7 +71,18 @@ The package mails members through the site's mail settings (`evo()->sendmail()`)
 
 The two operator mails go to `mails.operator_email`, else the site's sender address (`emailsender`), never to the member. They carry the subscription id, the failure code and a link to the member page (`mails.manager_url`; set it, because the tick runs from cron, where the site's own manager URL may name `localhost`), and no personal data. One whose attempt was settled before it went out (a Retry went through) is skipped.
 
-- A mail counts as sent only after the mailer returned. A failure keeps it pending, with the error code and a back-off.
+- A mail counts as sent only after the mailer returned. A failure keeps it pending, with the error code and a back-off. So does a lost answer of the mail server (`SMTP_NO_ANSWER`): the mail is sent again, and in a rare case arrives twice.
+- See [How mails are sent](#how-mails-are-sent) for the sender and the format.
 - A mail whose occasion passed before it went out (the member paid, the cancel was taken back) is skipped.
 - The consent confirmation is the package's own listener of `aFinaSubscriptions.ConsentRecorded`. It waits until the consent is linked to the order of the initial period, so it never goes out without that order. When the mail fails, the listener throws, so the outbox keeps the confirmation pending and retries it.
 - `mails.enabled = false` turns all of them off, the operator mails included; a site that sends the confirmation itself then listens to the event. `mails.member = false` turns off only the mails to members, `mails.operator = false` only the operator alerts.
+
+### How mails are sent
+
+The first that applies:
+
+1. **A mailer of the site.** A site that binds its own `Elcreator\aFinaSubscriptions\Mail\Mailer` in the container gets every mail as plain text: `send($to, $subject, $body)`. aFina neither sends nor records it.
+2. **Through aFina**, when it has `BuyerMail\PackageMails` (later than 0.1.92). Each attempt is listed on aFina's E-mail tab with a masked address and the number of the row in `afsub_mails`, never with the text; the two operator mails are marked as such. The consent confirmation also names its order. aFina holds no mail back: when and how often is decided here. A mailer class the site put in place of EVO's own (`MODxMailer`) is not used; bind the package's `Mailer` instead.
+3. **`evo()->sendmail()`**, with an older aFina. An accepted mail is kept out of the EVO Event Log.
+
+In 2 and 3 the mail is HTML made from the language lines `mail_*`, which stay plain text: everything is escaped, an empty line starts a paragraph and an http(s) address becomes a link. Through aFina it has a plain-text part too.

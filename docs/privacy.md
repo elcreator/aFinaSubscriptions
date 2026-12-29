@@ -74,6 +74,25 @@ all.
 A replay or a late provider event for an erased subscription never links it again: a subscription state is skipped
 as `erased`, and a paid invoice is recorded as an unlinked period that grants nothing.
 
+### The address in aFina's records of mails
+
+An aFina with `PackageMails` keeps a record of each mail it sent for this package (`afina_package_mails`), with the
+member's address masked and as a keyed hash, but no user id. aFina finds these records by the e-mail address, and the
+consent confirmation also by its order, so its own `find`, `export` and `erase` miss them when the subject is named by
+the user id alone.
+
+An erasure answered by this package removes the address itself: it takes the present e-mail of the web user and calls
+`PackageMails::forget()`, before its own transaction and again after it, for a mail that was going out meanwhile. This
+covers the records of all packages, and also a member whose subscription is left for review; a mail such
+a member gets later is recorded with the address again, until the erasure is repeated. If aFina cannot look for
+the address, the package reports a failure; repeat the erasure. That also finishes one that failed after the member was unlinked.
+
+**Name the e-mail address too** (`--user=42 --email=...`):
+
+- in `find` and `export`, or these records are not shown;
+- in an erasure, when the web user was already deleted, has another address now, or `privacy.shared_subject` is off;
+- when the member holds nothing in this package any more: it then does not answer.
+
 ## Subscriptions left for review
 
 A subscription that may still bill or has a refund in flight is not erased silently and its billing is not broken.

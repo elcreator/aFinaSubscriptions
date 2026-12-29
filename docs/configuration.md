@@ -116,7 +116,8 @@ Saturdays and Sundays always count as days off and need no entry. The defaults f
 
 ### Mails
 
-See [Mails](manager.md#mails).
+See [Mails](manager.md#mails). There is no setting for the sender: it is a mailer the site bound, else aFina, else `evo()->sendmail()`
+([How mails are sent](manager.md#how-mails-are-sent)).
 
 | Key | Type, default | Meaning |
 | --- | --- | --- |
