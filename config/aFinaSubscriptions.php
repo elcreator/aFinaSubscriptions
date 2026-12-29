@@ -98,7 +98,7 @@ return [
         'method_code' => 'card',
     ],
 
-    // Mails to members, sent by the package through the site's mail settings (evo()->sendmail), each once.
+    // Mails to members, sent with the site's mail settings, through aFina when it can (docs/manager.md), each once.
     'mails' => [
         // Off: no mail at all. member and operator switch the mails to members and the operator alerts apart.
         'enabled' => true,

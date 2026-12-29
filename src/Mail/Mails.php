@@ -3,10 +3,12 @@
 namespace Elcreator\aFinaSubscriptions\Mail;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Finance\Subscriptions\SubscriptionInvoices;
 use Elcreator\aFinaSubscriptions\History\History;
 use Elcreator\aFinaSubscriptions\aFinaSubscriptionsServiceProvider;
 use Elcreator\aFinaSubscriptions\Plans\PlanCatalog;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
+use Elcreator\aFinaSubscriptions\SCommerce\SCommercePeriodOrders;
 use Elcreator\aFinaSubscriptions\Settings;
 use Elcreator\aFinaSubscriptions\State\Status;
 use Elcreator\aFinaSubscriptions\Subscriptions\ConcurrentChange;
@@ -38,7 +40,8 @@ use Illuminate\Support\Facades\DB;
  *   a provider cancel that did not go through; ref `<refund id>#<attempt>`, so each failed attempt is told once.
  *
  * A mail is claimed with a lease before it is sent and counts as sent only after the mailer returned. A failure keeps
- * it pending with the exception class and a back-off. A mail whose occasion passed before it went out (the member
+ * it pending with a code or the exception class and a back-off; so does a lost answer of the mail server, as a second mail
+ * is better than none. A mail whose occasion passed before it went out (the member
  * paid, the cancel was taken back) is skipped.
  */
 final class Mails
@@ -65,6 +68,7 @@ final class Mails
     /**
      * @param \Closure(): Mailer $mailer
      * @param \Closure(): Recipients $recipients
+     * @param (\Closure(): ?PackageMailer)|null $afina null, or an answer of null, with an aFina that sends no mails of packages
      */
     public function __construct(
         private SubscriptionStore $store,
@@ -74,6 +78,7 @@ final class Mails
         private Clock $clock,
         private \Closure $mailer,
         private \Closure $recipients,
+        private ?\Closure $afina = null,
     ) {
     }
 
@@ -270,7 +275,7 @@ final class Mails
                     throw new MailNotSent('no_recipient');
                 }
 
-                ($this->mailer)()->send($to, $message[0], $message[1]);
+                $this->handOver($mail, (string) $row->environment, $to, $message);
             } catch (\Throwable $e) {
                 // Only a code or the exception class: a message may carry the address.
                 DB::table(self::TABLE)->where('id', $mail->id)->update([
@@ -289,10 +294,41 @@ final class Mails
     }
 
     /**
-     * The subject and body, or null when the occasion passed: the member paid, a later dunning mail is due, the cancel
+     * To the mailer the site bound itself, else through aFina, else with EVO's own mail.
+     *
+     * @param array{0: string, 1: string, 2?: array{source: string, type: string, id: string}|null} $message
+     */
+    private function handOver(object $mail, string $environment, string $to, array $message): void
+    {
+        $mailer = ($this->mailer)();
+        $afina = $mailer instanceof EvoMailer && $this->afina !== null ? ($this->afina)() : null;
+
+        $afina !== null ? $afina->send((string) $mail->kind, (int) $mail->id, $environment, $to, $message[0], $message[1], $message[2] ?? null)
+            : $mailer->send($to, $message[0], $message[1]);
+    }
+
+    /**
+     * The order of a consent. The consent keeps no type, so it is known only for the two writers of this package.
+     *
+     * @param array<string, mixed> $consent Consents::confirmation()
+     * @return array{source: string, type: string, id: string}|null
+     */
+    private static function order(array $consent): ?array
+    {
+        $type = match ($consent['order_source']) {
+            SCommercePeriodOrders::SOURCE => SCommercePeriodOrders::TYPE,
+            SubscriptionInvoices::COMMERCE_SOURCE => SubscriptionInvoices::PERIOD_TYPE,
+            default => null,
+        };
+
+        return $type === null ? null : ['source' => (string) $consent['order_source'], 'type' => $type, 'id' => (string) $consent['order_id']];
+    }
+
+    /**
+     * The subject, the body and the order if it is known, or null when the occasion passed: the member paid, a later dunning mail is due, the cancel
      * was taken back, or the consent evidence is gone.
      *
-     * @return array{0: string, 1: string}|null
+     * @return array{0: string, 1: string, 2?: array{source: string, type: string, id: string}|null}|null
      */
     private function compose(object $mail, object $row): ?array
     {
@@ -342,7 +378,7 @@ final class Mails
                     'accepted_at' => self::shown($consent['accepted_at'], true),
                     'days' => $consent['period_days'],
                     'order' => $consent['order_id'],
-                ])];
+                ]), self::order($consent)];
 
             case self::REFUND_FAILED:
             case self::CANCEL_FAILED:

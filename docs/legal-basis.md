@@ -293,6 +293,7 @@ Defaults chosen pending the owner's confirmation are marked **default chosen**.
   - `Consents::due()` and `Consents::announce()`, the outbox that keeps the confirmation pending until every listener took it;
   - `Consents::confirmation()`, the data for the confirmation;
   - `Mails::consentRecorded()`, the package's own listener, which mails it to the member once, and only once the consent is linked to the order of the initial period.
+- **Form:** an HTML e-mail with the same text as before; through an aFina with `PackageMails` it also has a plain-text part. No setting or record of aFina holds it back, and it is tried again until the mail server took it.
 - **Default chosen (R02):** the package sends the confirmation itself (`mails.enabled`). The owner confirms; a site that sends it another way turns the package mails off and listens to the event.
 
 ### LB-SK-CONSUMER-20A: withdrawal through the online interface

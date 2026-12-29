@@ -32,6 +32,11 @@ final class AfsubTestCore
     /** @var list<string> */
     public static array $permissions = [];
 
+    /** @var list<array<string, mixed>> what sendmail() was given, and whether the Event Log would get it */
+    public static array $mails = [];
+
+    public static bool $mailResult = true;
+
     public function getInstance(): self
     {
         return self::$instance ??= new self();
@@ -50,6 +55,13 @@ final class AfsubTestCore
     public function getConfig(string $key, $default = null)
     {
         return self::$config[$key] ?? $default;
+    }
+
+    public function sendmail($params = [], $msg = '', $files = []): bool
+    {
+        self::$mails[] = $params + ['logged' => \Elcreator\aFinaSubscriptions\Mail\EvoMailLogGuard::logging()];
+
+        return self::$mailResult;
     }
 
     public function getLocale(): string
