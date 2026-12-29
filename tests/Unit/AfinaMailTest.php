@@ -348,6 +348,11 @@ it('finishes the records of mails when an erasure is repeated that failed at its
     DB::table('afsub_subscriptions')->update(['local_user_id' => '0', 'erased_at' => '2026-12-10 10:00:00']);
     DB::table('afsub_members')->delete();
     DB::table('afsub_checkouts')->delete();
+    Container::getInstance()['config']->set(SharedSubject::SETTING, true);
+    foreach ([['actor' => 'admin:1'], ['reason' => 'request', 'actor' => ' ']] as $incomplete) {
+        Container::getInstance()['events']->dispatch(SubjectListener::EVENT, [['action' => 'erase', 'subject' => SharedSubject::subject(null, '42', []), 'dry_run' => false] + $incomplete]);
+    }
+    expect(afsubMailLog()[0]->address_hash)->not->toBeNull();
     expect($row['address_hash'])->not->toBeNull()->and(Container::getInstance()->make(Elcreator\aFinaSubscriptions\Privacy\SubjectData::class)->find('42'))->toBe([]);
 
     afsubEraseMember();

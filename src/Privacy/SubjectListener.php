@@ -38,8 +38,8 @@ final class SubjectListener
         $dryRun = ($payload['dry_run'] ?? true) !== false;
 
         if ($found === []) {
-            // An erasure that failed after it unlinked the rows is finished by repeating it.
-            if ($action === 'erase' && !$dryRun) {
+            // An erasure that failed after it unlinked the rows is finished by repeating it, with an actor and a reason as that one.
+            if ($action === 'erase' && !$dryRun && self::filled($payload['actor'] ?? null) && self::filled($payload['reason'] ?? null)) {
                 $data->forgetMails($userId);
             }
 
@@ -70,5 +70,10 @@ final class SubjectListener
         }
 
         return $answer;
+    }
+
+    private static function filled(mixed $value): bool
+    {
+        return is_string($value) && trim($value) !== '';
     }
 }
