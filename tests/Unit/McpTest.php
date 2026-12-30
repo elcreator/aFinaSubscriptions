@@ -51,7 +51,9 @@ it('registers its five tools with eMCP under subscriptions.*', function () {
         ->and(RetryTool::permission())->toBe('subscriptions_refund')
         ->and(RevokeTool::permission())->toBe('subscriptions_refund')
         ->and((new RevokeTool())->annotations())->toMatchArray(['destructiveHint' => true])
-        ->and(HealthTool::permission())->toBe('subscriptions_view');
+        ->and(HealthTool::permission())->toBe('subscriptions_view')
+        // Both can return money; taking credits back from the member costs nothing.
+        ->and(array_values(array_filter($registry->toolsFor('content'), static fn ($c) => is_subclass_of($c, EvolutionCMS\eMCP\Contracts\SpendsMoney::class))))->toBe([RefundTool::class, RetryTool::class]);
 
     $this->app['config']->set('cms.settings.aFinaSubscriptions.mcp.enabled', false);
 

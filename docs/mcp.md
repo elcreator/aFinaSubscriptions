@@ -10,4 +10,6 @@ With eMCP installed (and its permission and destructive markers), the package re
 | `subscriptions.retry` | `subscriptions_refund` (and `afina_refund`) | destructive: Retry for one paid period (`period`, from `subscriptions.member`), as on the member page: a failed refund once more for what is due less what was refunded since, a failed or unasked provider cancel. Never a second refund. The same `mcp:destructive` gate |
 | `subscriptions.revoke` | `subscriptions_refund` (and `afina_refund`) | destructive: decides a waiting credits decision (`revocation`, `revoke`, optional `reason`). The same `mcp:destructive` gate |
 
+**Spending.** `subscriptions.refund` and `subscriptions.retry` return money. With an eMCP that has `SpendsMoney`, such a call also needs `security.enable_spend_tools` (**Allow tools that spend money**, off by default) and the `mcp:spend` scope, which no older token has: turn it on and issue a new token. An older eMCP asks for the other scopes only.
+
 The [`afinasubscriptions` skill](../skills/afinasubscriptions/SKILL.md) teaches an agent the usual cases (who is at risk, why a member lost access, refund and end) and when to ask the owner.

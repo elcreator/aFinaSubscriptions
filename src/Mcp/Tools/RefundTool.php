@@ -4,6 +4,7 @@ namespace Elcreator\aFinaSubscriptions\Mcp\Tools;
 
 use Elcreator\aFinaSubscriptions\Mcp\DestructiveTool;
 use Elcreator\aFinaSubscriptions\Refunds\Refunds;
+use EvolutionCMS\eMCP\Contracts\SpendsMoney;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Server\Attributes\Description;
@@ -11,9 +12,9 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
 
 #[Name('subscriptions.refund')]
-#[Description('Destructive and irreversible. Refunds the last paid period of a subscription through aFina and ends the member\'s access at once, then asks the provider to cancel. Earlier periods are not touched. Never refunds twice: a repeat returns the same refund. Needs the subscriptions_refund and afina_refund permissions and the mcp:destructive scope; refused otherwise.')]
+#[Description('Destructive and irreversible. Refunds the last paid period of a subscription through aFina and ends the member\'s access at once, then asks the provider to cancel. Earlier periods are not touched. Never refunds twice: a repeat returns the same refund. Needs the subscriptions_refund and afina_refund permissions and the mcp:destructive scope, and mcp:spend where eMCP has it; refused otherwise.')]
 #[IsDestructive]
-class RefundTool extends DestructiveTool
+class RefundTool extends DestructiveTool implements SpendsMoney
 {
     protected function run(array $args): array
     {

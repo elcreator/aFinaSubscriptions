@@ -241,6 +241,11 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             return false;
         }
 
+        // An eMCP from before SpendsMoney: the tools that carry it must still load.
+        if (!interface_exists('EvolutionCMS\eMCP\Contracts\SpendsMoney')) {
+            class_alias(Mcp\Compat\SpendsMoney::class, 'EvolutionCMS\eMCP\Contracts\SpendsMoney');
+        }
+
         $app->make(Mcp\ToolProvider::REGISTRY)->register(new Mcp\ToolProvider());
 
         return true;
