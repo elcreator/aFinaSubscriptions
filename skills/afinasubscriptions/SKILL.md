@@ -48,6 +48,12 @@ on the site use the `apaywall` skill.
   `subscriptions_refund` and aFina's `afina_refund`, write and destructive tools
   enabled in eMCP, and the `mcp:write` and `mcp:destructive` scopes. They are hidden
   while destructive tools are off.
+- `subscriptions.refund` and `subscriptions.retry` pay money back. With an eMCP that has spend control
+  each also needs **Allow tools that spend money** in **Tools → MCP settings** and the `mcp:spend` scope.
+- When only `evo.tools.*` are listed, the connection is compact (`/mcp/compact`): the tools
+  named here are operations. `evo.tools.search` with `{"package": "afinasubscriptions", "detail": "names"}` lists
+  them, with `{"names": ["<operation>"]}` it gives the schema; call each through the `gateway` it
+  names, with the arguments shown here.
 
 ## Statuses
 
@@ -133,6 +139,7 @@ A refusal has `error` and, for `refused`, the code in `refusal`.
 | Symptom | Cause | Fix |
 |---|---|---|
 | Only `subscriptions.health` and `subscriptions.member` listed | Destructive tools off, or no `subscriptions_refund` | Enable them; ask for the permission |
+| HTTP `403` naming `mcp:spend`, or a paid tool is not listed | Spend tools are off, or the token was issued without `mcp:spend` (no other scope includes it) | Ask the owner to turn on **Allow tools that spend money** and issue a token with `mcp:spend` |
 | `forbidden` | Missing permission (`afina_refund` too) or the `mcp:destructive` scope | Ask the owner to grant it; recreate the token |
 | `not_found` | Wrong id, or the user has none in this environment | Try the other `environment` |
 | `reason_required` | Empty `reason` | Ask the owner for one |

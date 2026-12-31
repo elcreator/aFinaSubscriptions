@@ -1,7 +1,7 @@
 {
   "name": "afinasubscriptions",
   "displayName": "aFinaSubscriptions for Evolution CMS",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Find memberships at risk on an Evolution CMS site through eMCP, explain one member's subscription, and carry out refunds, retries and credit decisions.",
   "author": {
     "name": "Artur Kyryliuk",

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Changed:** `subscriptions.refund` and `subscriptions.retry` are marked for the spend control of eMCP (`SpendsMoney`). With an eMCP that has it, turn on **Allow tools that spend money** and issue a token with `mcp:spend`, or an agent can no longer call them. Nothing changes with an older eMCP.
 - Changed: mails are HTML, made from the same texts. A plan title, the site name or a manager's reason with markup in it is shown as typed. A site that bound its own `Mail\Mailer` still gets plain text.
 - Added: with an aFina that has `BuyerMail\PackageMails` (later than 0.1.92), mails go out through it and each attempt is listed on its E-mail tab; mails to the operator are marked. Occasions, wording and settings stay here. A mail whose answer from the mail server got lost is sent again, as before. **Upgrade:** on this way a mailer class the site put in place of EVO's own (`MODxMailer`) is not used; bind `Mail\Mailer` to keep it.
 - Added: an erasure of a member removes the address from aFina's records of sent mails, also when only the user id is named (`docs/privacy.md`).
