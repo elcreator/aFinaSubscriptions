@@ -16,16 +16,20 @@ Plans and membership levels are listed in config. Payment providers are reached 
 
 ## Requirements
 
-- PHP 8.3 or newer, Evolution CMS 3.5.9 or newer, and the aFina kernel with K48 (`RecurringPayments`, `SubscriptionInvoices`, the subscription event contract).
+- PHP 8.3 or newer, Evolution CMS 3.5.9 or newer, and aFina 0.1.88 or newer (`RecurringPayments`, `SubscriptionInvoices`, the subscription event contract).
 - An aFina payment connection whose provider implements `RecurringProvider`.
 - Optional: sCommerce (PHP 8.4) for the period orders; they are marked as delivered electronically with an aFina that has electronic delivery (later than 0.1.80). Without sCommerce, the periods are kept in this package's own table and allocated under `commerce_source = subscriptions`.
 
 ## Install
 
 ```sh
-composer require elcreator/afinasubscriptions
+cd core
+php artisan package:installrequire elcreator/afinasubscriptions "*"
 php artisan migrate
 ```
+
+The CMS's own command adds the package to `core/custom/composer.json` and puts the previous state back when the
+installation fails.
 
 ## Quick start
 
