@@ -237,7 +237,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
     /** Offers the tools to AI agents when eMCP is installed with the markers that gate them; nothing loads otherwise. */
     public static function registerMcpTools(Container $app): bool
     {
-        if (!(bool) $app['config']->get('cms.settings.' . self::NAME . '.mcp.enabled', true) || !Mcp\ToolProvider::available()) {
+        if (!(bool) $app['config']->get('cms.settings.' . self::NAME . '.mcp.enabled', true) || !Mcp\Availability::available()) {
             return false;
         }
 
@@ -246,7 +246,7 @@ class aFinaSubscriptionsServiceProvider extends ServiceProvider
             class_alias(Mcp\Compat\SpendsMoney::class, 'EvolutionCMS\eMCP\Contracts\SpendsMoney');
         }
 
-        $app->make(Mcp\ToolProvider::REGISTRY)->register(new Mcp\ToolProvider());
+        $app->make(Mcp\Availability::REGISTRY)->register(new Mcp\ToolProvider());
 
         return true;
     }
