@@ -23,9 +23,13 @@ Plans and membership levels are listed in config. Payment providers are reached 
 ## Install
 
 ```sh
-composer require elcreator/afinasubscriptions
+cd core
+php artisan package:installrequire elcreator/afinasubscriptions "*"
 php artisan migrate
 ```
+
+The CMS's own command adds the package to `core/custom/composer.json` and puts the previous state back when the
+installation fails.
 
 ## Quick start
 
